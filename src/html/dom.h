@@ -141,6 +141,21 @@ int capy_dom_set_attr(struct capy_dom_doc *doc, size_t node_idx,
                       const char *name, size_t name_len,
                       const char *value, size_t value_len);
 
+/* Find the first element matching a simple selector (`#id`, `.class`, or `tag`).
+ * Returns the node index or CAPY_DOM_NONE. */
+size_t capy_dom_query_selector(const struct capy_dom_doc *doc, const char *sel,
+                               size_t sel_len);
+
+/* Create a detached element node with lower-cased `tag`. Returns CAPY_DOM_NONE
+ * on invalid tag or node pool exhaustion. */
+size_t capy_dom_create_element(struct capy_dom_doc *doc, const char *tag,
+                               size_t tag_len);
+
+/* Attach detached `child_idx` as last child of `parent_idx`. Rejects cycles or
+ * already-attached children. Returns 1 on success, 0 otherwise. */
+int capy_dom_attach_child(struct capy_dom_doc *doc, size_t parent_idx,
+                          size_t child_idx);
+
 const char *capy_dom_warning_name(enum capy_dom_warning w);
 
 #endif /* CAPY_DOM_H */

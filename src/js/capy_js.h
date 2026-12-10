@@ -35,13 +35,16 @@ enum capy_js_capability {
   CAPY_JS_CAP_WRITE_TEXT = (1u << 4),
   CAPY_JS_CAP_READ_ATTR = (1u << 5),
   CAPY_JS_CAP_WRITE_ATTR = (1u << 6),
-  CAPY_JS_CAP_CONSOLE_LOG = (1u << 7)
+  CAPY_JS_CAP_CONSOLE_LOG = (1u << 7),
+  CAPY_JS_CAP_CREATE_ELEM = (1u << 8),
+  CAPY_JS_CAP_MEDIA_CTRL = (1u << 9)
 };
 
 #define CAPY_JS_CAP_SAFE_DOM_DEFAULT                                          \
   (CAPY_JS_CAP_READ_TITLE | CAPY_JS_CAP_WRITE_TITLE | CAPY_JS_CAP_GET_BY_ID | \
    CAPY_JS_CAP_READ_TEXT | CAPY_JS_CAP_WRITE_TEXT | CAPY_JS_CAP_READ_ATTR |   \
-   CAPY_JS_CAP_WRITE_ATTR | CAPY_JS_CAP_CONSOLE_LOG)
+   CAPY_JS_CAP_WRITE_ATTR | CAPY_JS_CAP_CONSOLE_LOG |                         \
+   CAPY_JS_CAP_CREATE_ELEM | CAPY_JS_CAP_MEDIA_CTRL)
 
 enum capy_js_status {
   CAPY_JS_OK = 0,
@@ -87,6 +90,8 @@ struct capy_js_report {
   size_t string_bytes_used;
   size_t console_len;
   char console_log[CAPY_JS_CONSOLE_MAX];
+  uint32_t media_play_requests;
+  uint32_t media_pause_requests;
 };
 
 void capy_js_policy_init_default(struct capy_js_policy *policy);

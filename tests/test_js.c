@@ -266,10 +266,100 @@ static void test_hostile_sandbox_and_capabilities(struct capy_test_ctx *ctx) {
   }
 }
 
+static void test_rich_dom_video_css_and_data_uri(struct capy_test_ctx *ctx) {
+  static const char html[] =
+      "<!doctype html><html><head><title>Media</title></head><body>"
+      "<div id=\"root\" class=\"card hero\">"
+      "<img id=\"thumb\" width=\"64\" height=\"64\" alt=\"Logo\" "
+      "src=\"data:image/gif;base64,R0lGODlh\">"
+      "<video id=\"clip\" controls poster=\"/poster.png\">"
+      "<source src=\"/demo.mjpg\">"
+      "</video>"
+      "</div>"
+      "<script>"
+      "var root = document.querySelector(\".hero\");"
+      "var badge = document.createElement(\"p\");"
+      "badge.textContent = \"Ready\";"
+      "badge.className = \"pill\";"
+      "root.appendChild(badge);"
+      "var s = \"capyos\";"
+      "var vid = document.querySelector(\"video\");"
+      "var pausedBefore = vid.paused;"
+      "vid.play();"
+      "var pausedMid = vid.paused;"
+      "vid.pause();"
+      "console.log(s.length, pausedBefore, pausedMid, vid.paused, badge.className);"
+      "</script></body></html>";
+  static const char css[] =
+      ".card { background: url(/bg.png) no-repeat #223344; } "
+      ".pill { color: white; }";
+  struct capy_js_policy policy;
+  size_t i;
+  int found_video = 0;
+  int found_image = 0;
+  int found_rect = 0;
+  int rc;
+
+  capy_js_policy_init_default(&policy);
+  rc = capy_page_render_with_js(html, sizeof(html) - 1u, css, sizeof(css) - 1u,
+                                "https://capy.example/app/", 80, &policy,
+                                &g_page);
+  check(ctx, "rich media + dom page_render_with_js ok", rc == CAPY_PAGE_OK);
+  check(ctx, "js execution ok on media page", g_page.js.status == CAPY_JS_OK);
+  check(ctx, "media play & pause recorded",
+        g_page.js.media_play_requests == 1u &&
+            g_page.js.media_pause_requests == 1u);
+  check(ctx, "console reflects string.length + video state + className",
+        strcmp(g_page.js.console_log, "6 true false true pill\n") == 0);
+  check(ctx, "appended element rendered in display list",
+        dl_contains_text(&g_page.display_list, "Ready"));
+
+  for (i = 0; i < g_page.display_list.node_count; i++) {
+    const struct capy_dl_node *n = &g_page.display_list.nodes[i];
+    if (n->kind == CAPY_DL_VIDEO) {
+      found_video = 1;
+      check(ctx, "video url resolved from child source",
+            n->url_len == strlen("https://capy.example/demo.mjpg") &&
+                memcmp(g_page.display_list.strings + n->url_off,
+                       "https://capy.example/demo.mjpg", n->url_len) == 0);
+      check(ctx, "video poster resolved",
+            n->poster_len == strlen("https://capy.example/poster.png") &&
+                memcmp(g_page.display_list.strings + n->poster_off,
+                       "https://capy.example/poster.png", n->poster_len) == 0);
+      check(ctx, "video controls flag + height preserved",
+            (n->media_flags & CAPY_DL_MEDIA_CONTROLS) != 0u && n->height == 12L);
+    } else if (n->kind == CAPY_DL_IMAGE) {
+      found_image = 1;
+      check(ctx, "data:image URI preserved verbatim + sized img height",
+            n->url_len == strlen("data:image/gif;base64,R0lGODlh") &&
+                memcmp(g_page.display_list.strings + n->url_off,
+                       "data:image/gif;base64,R0lGODlh", n->url_len) == 0 &&
+                n->height == 4L);
+    } else if (n->kind == CAPY_DL_RECT && n->color_len == 7u &&
+               memcmp(g_page.display_list.strings + n->color_off, "#223344",
+                      7u) == 0) {
+      found_rect = 1;
+    }
+  }
+  check(ctx, "display list emitted video, data:image img, and background color",
+        found_video && found_image && found_rect);
+
+  /* Dangerous tags must still fail closed on createElement. */
+  {
+    struct capy_js_report rep;
+    capy_html_parse("<!doctype html><html><body></body></html>", 41u, &g_doc);
+    check(ctx, "createElement('script') blocked by sandbox",
+          capy_js_eval(&g_doc, "document.createElement(\"script\");", 33u,
+                       &policy, &rep) == CAPY_JS_ERR_SANDBOX &&
+              rep.sandbox_violations >= 1u);
+  }
+}
+
 int main(void) {
   struct capy_test_ctx ctx = {0, 0};
   test_dom_mutation_and_page_pipeline(&ctx);
   test_control_flow_and_budgets(&ctx);
   test_hostile_sandbox_and_capabilities(&ctx);
+  test_rich_dom_video_css_and_data_uri(&ctx);
   return capy_test_report(&ctx, "test_js");
 }

@@ -155,6 +155,97 @@ static void css_skip_to_decl_end(struct css_lex *lx) {
   }
 }
 
+static int css_ascii_eq_ci_n(const char *a, size_t n, const char *lit) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    char c = a[i];
+    if (lit[i] == '\0') return 0;
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    if (c != lit[i]) return 0;
+  }
+  return lit[n] == '\0';
+}
+
+static int css_mem_eq_lit(const char *a, size_t n, const char *lit) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    if (lit[i] == '\0' || a[i] != lit[i]) return 0;
+  }
+  return lit[n] == '\0';
+}
+
+static int css_tok_all_ident(const char *p, size_t n) {
+  size_t i;
+  if (n == 0) return 0;
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)p[i];
+    int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+             (c >= '0' && c <= '9') || c == '-' || c == '_';
+    if (!ok) return 0;
+  }
+  return 1;
+}
+
+static int css_extract_bg_color(const char *val, size_t vlen,
+                                const char **tok_out, size_t *tlen_out) {
+  size_t i = 0;
+  while (i < vlen) {
+    size_t start;
+    size_t end;
+    int depth = 0;
+    while (i < vlen && css_is_space((unsigned char)val[i])) i++;
+    if (i >= vlen) break;
+    start = i;
+    while (i < vlen) {
+      char c = val[i];
+      if (c == '(') depth++;
+      else if (c == ')' && depth > 0) depth--;
+      else if (depth == 0 && (css_is_space((unsigned char)c) || c == ',')) break;
+      i++;
+    }
+    end = i;
+    if (end > start) {
+      const char *t = val + start;
+      size_t tl = end - start;
+      if (t[0] == '#' && tl >= 4) {
+        *tok_out = t;
+        *tlen_out = tl;
+        return 1;
+      }
+      if ((tl > 4 && (t[0] == 'r' || t[0] == 'R') && (t[1] == 'g' || t[1] == 'G') &&
+           (t[2] == 'b' || t[2] == 'B') && (t[3] == '(' || t[3] == 'a' || t[3] == 'A'))) {
+        *tok_out = t;
+        *tlen_out = tl;
+        return 1;
+      }
+      if (css_tok_all_ident(t, tl) &&
+          !css_ascii_eq_ci_n(t, tl, "none") &&
+          !css_ascii_eq_ci_n(t, tl, "transparent") &&
+          !css_ascii_eq_ci_n(t, tl, "repeat") &&
+          !css_ascii_eq_ci_n(t, tl, "no-repeat") &&
+          !css_ascii_eq_ci_n(t, tl, "repeat-x") &&
+          !css_ascii_eq_ci_n(t, tl, "repeat-y") &&
+          !css_ascii_eq_ci_n(t, tl, "center") &&
+          !css_ascii_eq_ci_n(t, tl, "top") &&
+          !css_ascii_eq_ci_n(t, tl, "bottom") &&
+          !css_ascii_eq_ci_n(t, tl, "left") &&
+          !css_ascii_eq_ci_n(t, tl, "right") &&
+          !css_ascii_eq_ci_n(t, tl, "cover") &&
+          !css_ascii_eq_ci_n(t, tl, "contain") &&
+          !css_ascii_eq_ci_n(t, tl, "fixed") &&
+          !css_ascii_eq_ci_n(t, tl, "scroll") &&
+          !css_ascii_eq_ci_n(t, tl, "auto") &&
+          !css_ascii_eq_ci_n(t, tl, "inherit")) {
+        *tok_out = t;
+        *tlen_out = tl;
+        return 1;
+      }
+    }
+    if (i < vlen && val[i] == ',') i++;
+  }
+  return 0;
+}
+
 /* Intern and store one declaration; warn and drop if it vanishes. */
 static void css_add_decl(struct capy_css_stylesheet *s, const char *name,
                          size_t nlen, const char *val, size_t vlen) {
@@ -179,6 +270,23 @@ static void css_add_decl(struct capy_css_stylesheet *s, const char *name,
   d->prop_len = plen;
   d->value_off = voff;
   d->value_len = vlen2;
+  if (plen == 10u && css_mem_eq_lit(s->strings + poff, plen, "background") &&
+      s->decl_count < CAPY_CSS_MAX_DECLS) {
+    const char *bg_tok = NULL;
+    size_t bg_len = 0;
+    if (css_extract_bg_color(val, vlen, &bg_tok, &bg_len)) {
+      size_t bpoff = 0, bplen = 0, bvoff = 0, bvlen = 0;
+      (void)css_intern(s, "background-color", 16u, 1, &bpoff, &bplen);
+      (void)css_intern(s, bg_tok, bg_len, 0, &bvoff, &bvlen);
+      if (bplen == 16u && bvlen > 0) {
+        struct capy_css_decl *bd = &s->decls[s->decl_count++];
+        bd->prop_off = bpoff;
+        bd->prop_len = bplen;
+        bd->value_off = bvoff;
+        bd->value_len = bvlen;
+      }
+    }
+  }
 }
 
 /* Parse a {...} block into a contiguous declaration range. */

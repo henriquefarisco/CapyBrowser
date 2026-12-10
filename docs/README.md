@@ -24,9 +24,12 @@ CapyBrowser owns portable browser logic. CapyCodecs owns portable codec logic. C
 ## Current status
 
 The historical CapyOS browser application source is not present in active
-`src/apps`. CapyBrowser 0.7.0 provides URL and HTML-to-text cores, a static
-HTML/CSS page pipeline, layout/display-list output, the sandboxed CapyJS
-runtime with `capy-js-dom-bridge` ABI v1 (`capy_page_render_with_js`) and the
+`src/apps`. CapyBrowser 0.8.0 provides URL and HTML-to-text cores, a static
+HTML/CSS page pipeline (including CSS `background` color fallback, `<video>`
+/`<source>`, and `data:image/` pass-through), layout/display-list output, the
+sandboxed CapyJS runtime with `capy-js-dom-bridge` ABI v1
+(`capy_page_render_with_js` with `querySelector`, `createElement`,
+`appendChild`, `className`, `.length`, and `<video>` playback controls) and the
 host-testable download/session/forms decision surfaces. CapyOS consumes the text
 and graphical cores in Etapas 6-7 and sandboxed JS in Etapa 12; codecs remain
 canonically owned by CapyCodecs.
