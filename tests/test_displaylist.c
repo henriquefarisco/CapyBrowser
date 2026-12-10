@@ -136,6 +136,21 @@ static void dump_dl(void) {
         dput(" url=");
         dput_bytes(g_dl.strings + n->url_off, n->url_len);
         break;
+      case CAPY_DL_VIDEO:
+        if (n->label_len > 0) {
+          dput(" title=\"");
+          dput_bytes(g_dl.strings + n->label_off, n->label_len);
+          dput("\"");
+        }
+        if (n->url_len > 0) {
+          dput(" src=");
+          dput_bytes(g_dl.strings + n->url_off, n->url_len);
+        }
+        if (n->poster_len > 0) {
+          dput(" poster=");
+          dput_bytes(g_dl.strings + n->poster_off, n->poster_len);
+        }
+        break;
     }
     dput("\n");
   }

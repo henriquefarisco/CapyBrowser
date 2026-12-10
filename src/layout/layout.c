@@ -98,7 +98,7 @@ static int layout_is_display_none(const struct layout_ctx *c, size_t node) {
 static int layout_is_non_rendered_element(const struct capy_dom_node *node) {
   static const char *const hidden[] = {
       "base", "datalist", "head", "link",   "meta",
-      "script", "style",  "template", "title",
+      "script", "source", "style", "template", "title", "track",
   };
   size_t i;
   for (i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++) {
@@ -148,6 +148,64 @@ static void layout_append_child(struct capy_layout_tree *t, size_t parent,
   }
 }
 
+static long layout_parse_pos_attr(const struct capy_dom_doc *dom,
+                                  const struct capy_dom_node *node,
+                                  const char *attr) {
+  size_t off = 0;
+  size_t len = 0;
+  size_t i = 0;
+  long val = 0;
+  int digits = 0;
+  if (!capy_dom_find_attr(dom, node, attr, &off, &len) || len == 0) {
+    return 0;
+  }
+  while (i < len && layout_is_space((unsigned char)dom->strings[off + i])) {
+    i++;
+  }
+  while (i < len && dom->strings[off + i] >= '0' &&
+         dom->strings[off + i] <= '9') {
+    digits = 1;
+    if (val < 100000L) {
+      val = val * 10L + (long)(dom->strings[off + i] - '0');
+    }
+    i++;
+  }
+  return digits && val > 0 ? val : 0;
+}
+
+static long layout_replaced_height(const struct capy_dom_doc *dom,
+                                   const struct capy_dom_node *cn,
+                                   long box_w, long *out_w) {
+  long px_w = layout_parse_pos_attr(dom, cn, "width");
+  long px_h = layout_parse_pos_attr(dom, cn, "height");
+  int is_video = (strcmp(cn->name, "video") == 0);
+  if (px_w > 0) {
+    long cw = (px_w + 7L) / 8L;
+    if (cw < 1L) cw = 1L;
+    if (cw < box_w) *out_w = cw;
+  } else if (is_video) {
+    *out_w = box_w < 40L ? box_w : 40L;
+  }
+  if (px_h > 0) {
+    long ch = (px_h + 15L) / 16L;
+    if (ch < 1L) ch = 1L;
+    if (ch > 40L) ch = 40L;
+    return ch;
+  }
+  if (strcmp(cn->name, "img") == 0 && px_w > 0) {
+    /* Only compute height when width/height was explicitly authored, keeping
+     * unsized <img> at h=0 for static text-flow fixture compatibility. */
+    long ch = (px_w + 15L) / 16L;
+    if (ch < 1L) ch = 1L;
+    if (ch > 24L) ch = 24L;
+    return ch;
+  }
+  if (is_video) {
+    return 12L;
+  }
+  return 0;
+}
+
 /* Lay out the children of `parent_dom` as a vertical block flow stacked from
  * (x, top) within `width`. Returns the total stacked height. */
 static long layout_children(struct layout_ctx *c, size_t parent_dom,
@@ -171,11 +229,16 @@ static long layout_children(struct layout_ctx *c, size_t parent_dom,
         size_t b = layout_new_box(c->out, CAPY_LAYOUT_BLOCK, child);
         if (b != CAPY_LAYOUT_NONE) {
           long h;
+          long rw = width;
+          long rh = layout_replaced_height(c->dom, cn, width, &rw);
           c->out->boxes[b].x = x;
           c->out->boxes[b].y = cursor;
-          c->out->boxes[b].width = width;
+          c->out->boxes[b].width = rw;
           layout_append_child(c->out, parent_box, b);
-          h = layout_children(c, child, b, x, cursor, width, depth + 1);
+          h = layout_children(c, child, b, x, cursor, rw, depth + 1);
+          if (rh > h) {
+            h = rh;
+          }
           c->out->boxes[b].height = h;
           cursor += h;
         }

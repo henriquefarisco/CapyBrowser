@@ -769,3 +769,19 @@ libc heap requirements to `capy-browser-core`.
   `max_call_depth`, `max_dom_mutations`, `max_string_bytes`, and `max_scripts`,
   stopping infinite loops, deep recursion, and string memory bombs cleanly with
   fail-closed status codes.
+
+## Rich media, CSS shorthand & expanded DOM/media JS surface (`v0.8.0`)
+
+- **Additive display list (`CAPY_DL_VERSION == 1`):** appends `CAPY_DL_VIDEO`
+  (`poster_off`/`poster_len`, `media_flags`, `dom_node`) resolved from `<video src>`
+  or child `<source src>`, preserves inline `data:image/` URLs verbatim, adds
+  `data-src` lazy fallback on `<img>`, and sizes replaced boxes when explicit HTML
+  `width`/`height` attributes (or `<video>`) are present while preserving `h=0`
+  on unsized `<img>` for static fixture compatibility.
+- **CSS `background` shorthand fallback:** `css_parse` extracts color tokens from
+  `background:` declarations into additive `background-color` cascade rules.
+- **Additive CapyJS capabilities (`CAPY_JS_CAP_CREATE_ELEM`, `CAPY_JS_CAP_MEDIA_CTRL`):**
+  adds `document.querySelector`, allow-listed `document.createElement` +
+  `appendChild`, `.className`, `.src`, string `.length`, and `<video>`
+  `.play()` / `.pause()` / `.paused` while keeping dangerous tags (`script`,
+  `iframe`, etc.), `data:text/html`, and hostile prototypes fail-closed.

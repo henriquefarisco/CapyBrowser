@@ -27,7 +27,7 @@ int capy_js_bridge_is_blocked_prop(const char *name, size_t len) {
   static const char *const blocked[] = {
       "__proto__", "prototype",          "constructor", "cookie",
       "domain",    "write",              "writeln",     "open",
-      "close",     "createElement",      "innerHTML",   "outerHTML",
+      "close",     "innerHTML",          "outerHTML",
       "insertAdjacentHTML", "execCommand", "eval",      "Function"};
   return bridge_list_match(blocked, sizeof(blocked) / sizeof(blocked[0]), name,
                            len);
@@ -69,8 +69,9 @@ static int bridge_ascii_eq_ci(const char *s, size_t len, const char *lit) {
 static int bridge_is_safe_attr_name(const char *name, size_t len) {
   static const char *const allow[] = {
       "id",    "class", "title", "lang", "dir",         "role",
-      "alt",   "href",  "src",   "name", "value",       "placeholder",
-      "type",  "aria-label",     "aria-hidden"};
+      "alt",   "href",  "src",   "poster", "controls",  "autoplay",
+      "loop",  "muted", "width", "height", "name",      "value",
+      "placeholder",    "type",  "aria-label",          "aria-hidden"};
   size_t i;
   char norm[32];
   if (len == 0 || len >= sizeof(norm)) return 0;
@@ -115,9 +116,12 @@ static int bridge_is_safe_url_attr_value(const char *val, size_t len) {
   len -= start;
   if (bridge_starts_with_ci(val, len, "javascript:") ||
       bridge_starts_with_ci(val, len, "vbscript:") ||
-      bridge_starts_with_ci(val, len, "data:") ||
       bridge_starts_with_ci(val, len, "file:") ||
       bridge_starts_with_ci(val, len, "blob:")) {
+    return 0;
+  }
+  if (bridge_starts_with_ci(val, len, "data:") &&
+      !bridge_starts_with_ci(val, len, "data:image/")) {
     return 0;
   }
   return 1;
@@ -158,6 +162,15 @@ int capy_js_bridge_get_prop(struct capy_js_vm *vm, const struct capy_js_val *obj
   if (capy_js_bridge_is_blocked_prop(prop, prop_len)) {
     return bridge_sandbox_fail(vm);
   }
+  if (obj->kind == VAL_STRING &&
+      capy_js_mem_eq(prop, prop_len, "length", 6u)) {
+    out->kind = VAL_INT;
+    out->num = (int64_t)obj->len;
+    out->off = 0;
+    out->len = 0;
+    out->node_idx = CAPY_DOM_NONE;
+    return CAPY_JS_OK;
+  }
   if (obj->kind == VAL_DOCUMENT) {
     if (capy_js_mem_eq(prop, prop_len, "title", 5u)) {
       size_t n;
@@ -187,6 +200,44 @@ int capy_js_bridge_get_prop(struct capy_js_vm *vm, const struct capy_js_val *obj
         return capy_js_alloc_string(vm, "", 0, out);
       }
       return capy_js_alloc_string(vm, vm->doc->strings + voff, vlen, out);
+    }
+    if (capy_js_mem_eq(prop, prop_len, "className", 9u)) {
+      size_t voff = 0, vlen = 0;
+      int rc = bridge_require_cap(vm, CAPY_JS_CAP_READ_ATTR);
+      if (rc != CAPY_JS_OK) return rc;
+      if (!capy_dom_find_attr(vm->doc, n, "class", &voff, &vlen)) {
+        return capy_js_alloc_string(vm, "", 0, out);
+      }
+      return capy_js_alloc_string(vm, vm->doc->strings + voff, vlen, out);
+    }
+    if (capy_js_mem_eq(prop, prop_len, "src", 3u)) {
+      size_t voff = 0, vlen = 0;
+      int rc = bridge_require_cap(vm, CAPY_JS_CAP_READ_ATTR);
+      if (rc != CAPY_JS_OK) return rc;
+      if (!capy_dom_find_attr(vm->doc, n, "src", &voff, &vlen)) {
+        return capy_js_alloc_string(vm, "", 0, out);
+      }
+      return capy_js_alloc_string(vm, vm->doc->strings + voff, vlen, out);
+    }
+    if (capy_js_mem_eq(prop, prop_len, "paused", 6u) &&
+        capy_js_str_eq(n->name, "video")) {
+      size_t voff = 0, vlen = 0;
+      int rc = bridge_require_cap(vm, CAPY_JS_CAP_MEDIA_CTRL);
+      int paused = 1;
+      if (rc != CAPY_JS_OK) return rc;
+      if (capy_dom_find_attr(vm->doc, n, "data-capy-state", &voff, &vlen)) {
+        if (capy_js_mem_eq(vm->doc->strings + voff, vlen, "playing", 7u)) {
+          paused = 0;
+        }
+      } else if (capy_dom_find_attr(vm->doc, n, "autoplay", NULL, NULL)) {
+        paused = 0;
+      }
+      out->kind = VAL_BOOL;
+      out->num = paused ? 1 : 0;
+      out->off = 0;
+      out->len = 0;
+      out->node_idx = CAPY_DOM_NONE;
+      return CAPY_JS_OK;
     }
     if (capy_js_mem_eq(prop, prop_len, "tagName", 7u)) {
       size_t i;
@@ -243,6 +294,36 @@ int capy_js_bridge_set_prop(struct capy_js_vm *vm, const struct capy_js_val *obj
     }
     return CAPY_JS_OK;
   }
+  if (obj->kind == VAL_ELEMENT &&
+      capy_js_mem_eq(prop, prop_len, "className", 9u)) {
+    rc = bridge_require_cap(vm, CAPY_JS_CAP_WRITE_ATTR);
+    if (rc != CAPY_JS_OK) return rc;
+    rc = bridge_charge_mutation(vm);
+    if (rc != CAPY_JS_OK) return rc;
+    rc = capy_js_to_string(vm, val, &s);
+    if (rc != CAPY_JS_OK) return rc;
+    bytes = capy_js_val_bytes(vm, &s, &len);
+    if (!capy_dom_set_attr(vm->doc, obj->node_idx, "class", 5u, bytes, len)) {
+      return capy_js_fail(vm, CAPY_JS_ERR_BUDGET_MEMORY);
+    }
+    return CAPY_JS_OK;
+  }
+  if (obj->kind == VAL_ELEMENT && capy_js_mem_eq(prop, prop_len, "src", 3u)) {
+    rc = bridge_require_cap(vm, CAPY_JS_CAP_WRITE_ATTR);
+    if (rc != CAPY_JS_OK) return rc;
+    rc = capy_js_to_string(vm, val, &s);
+    if (rc != CAPY_JS_OK) return rc;
+    bytes = capy_js_val_bytes(vm, &s, &len);
+    if (!bridge_is_safe_url_attr_value(bytes, len)) {
+      return bridge_sandbox_fail(vm);
+    }
+    rc = bridge_charge_mutation(vm);
+    if (rc != CAPY_JS_OK) return rc;
+    if (!capy_dom_set_attr(vm->doc, obj->node_idx, "src", 3u, bytes, len)) {
+      return capy_js_fail(vm, CAPY_JS_ERR_BUDGET_MEMORY);
+    }
+    return CAPY_JS_OK;
+  }
   return bridge_sandbox_fail(vm);
 }
 
@@ -287,6 +368,102 @@ int capy_js_bridge_call_method(struct capy_js_vm *vm,
     }
     out->kind = VAL_ELEMENT;
     out->node_idx = idx;
+    return CAPY_JS_OK;
+  }
+  if (obj->kind == VAL_DOCUMENT &&
+      capy_js_mem_eq(method, method_len, "querySelector", 13u)) {
+    const char *sel_bytes;
+    size_t sel_len = 0;
+    size_t idx;
+    rc = bridge_require_cap(vm, CAPY_JS_CAP_GET_BY_ID);
+    if (rc != CAPY_JS_OK) return rc;
+    if (argc < 1u) return capy_js_fail(vm, CAPY_JS_ERR_RUNTIME);
+    rc = capy_js_to_string(vm, &args[0], &s0);
+    if (rc != CAPY_JS_OK) return rc;
+    sel_bytes = capy_js_val_bytes(vm, &s0, &sel_len);
+    idx = capy_dom_query_selector(vm->doc, sel_bytes, sel_len);
+    if (idx == CAPY_DOM_NONE) {
+      out->kind = VAL_NULL;
+      out->node_idx = CAPY_DOM_NONE;
+      return CAPY_JS_OK;
+    }
+    out->kind = VAL_ELEMENT;
+    out->node_idx = idx;
+    return CAPY_JS_OK;
+  }
+  if (obj->kind == VAL_DOCUMENT &&
+      capy_js_mem_eq(method, method_len, "createElement", 13u)) {
+    static const char *const safe_tags[] = {
+        "div",     "p",       "span",   "h1",   "h2",   "h3",     "ul",
+        "li",      "a",       "img",    "video", "source", "section",
+        "article", "header",  "footer", "button", "figure", "figcaption"};
+    const char *tb;
+    size_t tlen = 0;
+    char lc[32];
+    size_t i;
+    int allowed = 0;
+    size_t idx;
+    rc = bridge_require_cap(vm, CAPY_JS_CAP_CREATE_ELEM);
+    if (rc != CAPY_JS_OK) return rc;
+    if (argc < 1u) return capy_js_fail(vm, CAPY_JS_ERR_RUNTIME);
+    rc = capy_js_to_string(vm, &args[0], &s0);
+    if (rc != CAPY_JS_OK) return rc;
+    tb = capy_js_val_bytes(vm, &s0, &tlen);
+    if (tlen == 0 || tlen >= sizeof(lc)) return bridge_sandbox_fail(vm);
+    for (i = 0; i < tlen; i++) lc[i] = capy_js_ascii_lower(tb[i]);
+    lc[tlen] = '\0';
+    for (i = 0; i < sizeof(safe_tags) / sizeof(safe_tags[0]); i++) {
+      if (capy_js_str_eq(lc, safe_tags[i])) {
+        allowed = 1;
+        break;
+      }
+    }
+    if (!allowed) return bridge_sandbox_fail(vm);
+    rc = bridge_charge_mutation(vm);
+    if (rc != CAPY_JS_OK) return rc;
+    idx = capy_dom_create_element(vm->doc, lc, tlen);
+    if (idx == CAPY_DOM_NONE) return capy_js_fail(vm, CAPY_JS_ERR_BUDGET_MEMORY);
+    out->kind = VAL_ELEMENT;
+    out->node_idx = idx;
+    return CAPY_JS_OK;
+  }
+  if (obj->kind == VAL_ELEMENT &&
+      capy_js_mem_eq(method, method_len, "appendChild", 11u)) {
+    rc = bridge_require_cap(vm, CAPY_JS_CAP_CREATE_ELEM);
+    if (rc != CAPY_JS_OK) return rc;
+    if (argc < 1u || args[0].kind != VAL_ELEMENT) {
+      return capy_js_fail(vm, CAPY_JS_ERR_RUNTIME);
+    }
+    rc = bridge_charge_mutation(vm);
+    if (rc != CAPY_JS_OK) return rc;
+    if (!capy_dom_attach_child(vm->doc, obj->node_idx, args[0].node_idx)) {
+      return capy_js_fail(vm, CAPY_JS_ERR_RUNTIME);
+    }
+    *out = args[0];
+    return CAPY_JS_OK;
+  }
+  if (obj->kind == VAL_ELEMENT &&
+      (capy_js_mem_eq(method, method_len, "play", 4u) ||
+       capy_js_mem_eq(method, method_len, "pause", 5u))) {
+    const struct capy_dom_node *n = capy_dom_node_at(vm->doc, obj->node_idx);
+    int is_play = capy_js_mem_eq(method, method_len, "play", 4u);
+    rc = bridge_require_cap(vm, CAPY_JS_CAP_MEDIA_CTRL);
+    if (rc != CAPY_JS_OK) return rc;
+    if (!n || !capy_js_str_eq(n->name, "video")) {
+      return capy_js_fail(vm, CAPY_JS_ERR_RUNTIME);
+    }
+    rc = bridge_charge_mutation(vm);
+    if (rc != CAPY_JS_OK) return rc;
+    if (!capy_dom_set_attr(vm->doc, obj->node_idx, "data-capy-state", 15u,
+                           is_play ? "playing" : "paused",
+                           is_play ? 7u : 6u)) {
+      return capy_js_fail(vm, CAPY_JS_ERR_BUDGET_MEMORY);
+    }
+    if (vm->report) {
+      if (is_play) vm->report->media_play_requests++;
+      else vm->report->media_pause_requests++;
+    }
+    out->kind = VAL_UNDEFINED;
     return CAPY_JS_OK;
   }
   if (obj->kind == VAL_ELEMENT &&

@@ -398,6 +398,127 @@ int capy_dom_set_attr(struct capy_dom_doc *doc, size_t node_idx,
   return 1;
 }
 
+size_t capy_dom_query_selector(const struct capy_dom_doc *doc, const char *sel,
+                               size_t sel_len) {
+  size_t i;
+  if (!doc || !sel) {
+    return CAPY_DOM_NONE;
+  }
+  while (sel_len > 0 && (unsigned char)sel[0] <= 0x20u) {
+    sel++;
+    sel_len--;
+  }
+  while (sel_len > 0 && (unsigned char)sel[sel_len - 1u] <= 0x20u) {
+    sel_len--;
+  }
+  if (sel_len == 0) {
+    return CAPY_DOM_NONE;
+  }
+  if (sel[0] == '#') {
+    if (sel_len < 2u) {
+      return CAPY_DOM_NONE;
+    }
+    return capy_dom_find_by_id(doc, sel + 1, sel_len - 1u);
+  }
+  if (sel[0] == '.') {
+    const char *cls = sel + 1;
+    size_t clen = sel_len - 1u;
+    if (clen == 0) {
+      return CAPY_DOM_NONE;
+    }
+    for (i = 0; i < doc->node_count; i++) {
+      const struct capy_dom_node *n = &doc->nodes[i];
+      size_t voff = 0;
+      size_t vlen = 0;
+      size_t p = 0;
+      if (n->type != CAPY_DOM_ELEMENT ||
+          !capy_dom_find_attr(doc, n, "class", &voff, &vlen)) {
+        continue;
+      }
+      while (p < vlen) {
+        size_t s;
+        while (p < vlen && (unsigned char)doc->strings[voff + p] <= 0x20u) {
+          p++;
+        }
+        s = p;
+        while (p < vlen && (unsigned char)doc->strings[voff + p] > 0x20u) {
+          p++;
+        }
+        if (p - s == clen &&
+            memcmp(doc->strings + voff + s, cls, clen) == 0) {
+          return i;
+        }
+      }
+    }
+    return CAPY_DOM_NONE;
+  }
+  if (sel_len > CAPY_DOM_TAG_MAX) {
+    return CAPY_DOM_NONE;
+  }
+  for (i = 0; i < doc->node_count; i++) {
+    const struct capy_dom_node *n = &doc->nodes[i];
+    size_t k;
+    if (n->type != CAPY_DOM_ELEMENT || strlen(n->name) != sel_len) {
+      continue;
+    }
+    for (k = 0; k < sel_len; k++) {
+      if (dom_to_lower((unsigned char)sel[k]) != n->name[k]) {
+        break;
+      }
+    }
+    if (k == sel_len) {
+      return i;
+    }
+  }
+  return CAPY_DOM_NONE;
+}
+
+size_t capy_dom_create_element(struct capy_dom_doc *doc, const char *tag,
+                               size_t tag_len) {
+  size_t idx;
+  size_t i;
+  if (!doc || !tag || tag_len == 0 || tag_len > CAPY_DOM_TAG_MAX) {
+    return CAPY_DOM_NONE;
+  }
+  idx = capy_dom_new_node(doc, CAPY_DOM_ELEMENT);
+  if (idx == CAPY_DOM_NONE) {
+    return CAPY_DOM_NONE;
+  }
+  for (i = 0; i < tag_len; i++) {
+    doc->nodes[idx].name[i] = dom_to_lower((unsigned char)tag[i]);
+  }
+  doc->nodes[idx].name[tag_len] = '\0';
+  return idx;
+}
+
+int capy_dom_attach_child(struct capy_dom_doc *doc, size_t parent_idx,
+                          size_t child_idx) {
+  size_t cur;
+  size_t guard = 0;
+  if (!doc || parent_idx >= doc->node_count || child_idx >= doc->node_count ||
+      parent_idx == child_idx) {
+    return 0;
+  }
+  if (doc->nodes[parent_idx].type != CAPY_DOM_ELEMENT &&
+      doc->nodes[parent_idx].type != CAPY_DOM_DOCUMENT) {
+    return 0;
+  }
+  if (doc->nodes[child_idx].parent != CAPY_DOM_NONE ||
+      child_idx == doc->root) {
+    return 0;
+  }
+  cur = parent_idx;
+  while (cur != CAPY_DOM_NONE && cur < doc->node_count &&
+         guard++ <= CAPY_DOM_MAX_NODES) {
+    if (cur == child_idx) {
+      return 0;
+    }
+    cur = doc->nodes[cur].parent;
+  }
+  capy_dom_append_child(doc, parent_idx, child_idx);
+  return 1;
+}
+
 const char *capy_dom_warning_name(enum capy_dom_warning w) {
   switch (w) {
     case CAPY_DOM_WARN_INPUT_TRUNCATED:

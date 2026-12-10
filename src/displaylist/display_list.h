@@ -42,8 +42,15 @@ enum capy_dl_node_kind {
   CAPY_DL_TEXT = 0,  /* a run of text */
   CAPY_DL_RECT = 1,  /* a filled rectangle (e.g. a background) */
   CAPY_DL_IMAGE = 2, /* an image: alt label + resolved src URL (no decode here) */
-  CAPY_DL_LINK = 3   /* a link bound with a resolved absolute URL */
+  CAPY_DL_LINK = 3,  /* a link bound with a resolved absolute URL */
+  CAPY_DL_VIDEO = 4  /* a video element: src + optional poster + media flags */
 };
+
+/* Media flags for CAPY_DL_VIDEO (additive bitmask). */
+#define CAPY_DL_MEDIA_CONTROLS (1u << 0)
+#define CAPY_DL_MEDIA_AUTOPLAY (1u << 1)
+#define CAPY_DL_MEDIA_LOOP     (1u << 2)
+#define CAPY_DL_MEDIA_MUTED    (1u << 3)
 
 enum capy_dl_warning {
   CAPY_DL_WARN_NODE_BUDGET = 1,  /* node pool full */
@@ -64,7 +71,10 @@ struct capy_dl_warnings {
  *   RECT  -> color (the fill);
  *   IMAGE -> label (the alt / a11y text, if any), url (the resolved absolute
  *            src URL, if it resolves -- lets the consumer fetch/decode it);
- *   LINK  -> url (the resolved absolute URL).
+ *   LINK  -> url (the resolved absolute URL);
+ *   VIDEO -> url (resolved src URL), poster (optional poster URL),
+ *            label (optional aria-label/title), media_flags (controls/etc),
+ *            dom_node (originating DOM node index).
  */
 struct capy_dl_node {
   enum capy_dl_node_kind kind;
@@ -80,6 +90,10 @@ struct capy_dl_node {
   size_t url_len;
   size_t label_off;
   size_t label_len;
+  size_t poster_off;
+  size_t poster_len;
+  uint32_t media_flags;
+  size_t dom_node;
 };
 
 struct capy_dl {

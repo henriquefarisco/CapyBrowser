@@ -107,6 +107,10 @@ static size_t dl_new_node(struct capy_dl *o, enum capy_dl_node_kind kind, long x
   n->url_len = 0;
   n->label_off = 0;
   n->label_len = 0;
+  n->poster_off = 0;
+  n->poster_len = 0;
+  n->media_flags = 0u;
+  n->dom_node = CAPY_DOM_NONE;
   return o->node_count++;
 }
 
@@ -144,6 +148,77 @@ static void dl_emit_text(struct dl_ctx *c, const struct capy_layout_box *box) {
   }
 }
 
+static int dl_ascii_starts_with_ci(const char *s, size_t len, const char *pfx) {
+  size_t i;
+  size_t plen = strlen(pfx);
+  if (len < plen) {
+    return 0;
+  }
+  for (i = 0; i < plen; i++) {
+    char a = s[i];
+    char b = pfx[i];
+    if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+    if (a != b) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void dl_resolve_media_url(struct dl_ctx *c, const char *raw,
+                                 size_t raw_len, size_t *uoff, size_t *ulen) {
+  char sbuf[CAPY_URL_MAX_LEN + 1];
+  struct capy_url url;
+  *uoff = 0;
+  *ulen = 0;
+  while (raw_len > 0 && (unsigned char)raw[0] <= 0x20u) {
+    raw++;
+    raw_len--;
+  }
+  while (raw_len > 0 && (unsigned char)raw[raw_len - 1] <= 0x20u) {
+    raw_len--;
+  }
+  if (raw_len == 0) {
+    return;
+  }
+  if (dl_ascii_starts_with_ci(raw, raw_len, "data:image/")) {
+    dl_intern_raw(c->out, raw, raw_len, uoff, ulen);
+    return;
+  }
+  if (raw_len > CAPY_URL_MAX_LEN) {
+    return;
+  }
+  memcpy(sbuf, raw, raw_len);
+  sbuf[raw_len] = '\0';
+  if (capy_url_parse(sbuf, c->base_url, &url, NULL) == CAPY_URL_OK) {
+    char ubuf[CAPY_URL_MAX_LEN + 1];
+    int sl = capy_url_serialize(&url, ubuf, sizeof(ubuf));
+    if (sl >= 0) {
+      dl_intern_raw(c->out, ubuf, (size_t)sl, uoff, ulen);
+    }
+  }
+}
+
+static int dl_find_video_src(const struct capy_dom_doc *dom,
+                             const struct capy_dom_node *en, size_t *soff,
+                             size_t *slen) {
+  size_t child;
+  if (capy_dom_find_attr(dom, en, "src", soff, slen) && *slen > 0) {
+    return 1;
+  }
+  child = en->first_child;
+  while (child != CAPY_DOM_NONE && child < dom->node_count) {
+    const struct capy_dom_node *cn = &dom->nodes[child];
+    if (cn->type == CAPY_DOM_ELEMENT && strcmp(cn->name, "source") == 0 &&
+        capy_dom_find_attr(dom, cn, "src", soff, slen) && *slen > 0) {
+      return 1;
+    }
+    child = cn->next_sibling;
+  }
+  return 0;
+}
+
 static void dl_emit_element(struct dl_ctx *c, const struct capy_layout_box *box,
                             const struct capy_dom_node *en) {
   const struct capy_css_computed *cs = &c->casc->styles[box->dom_node];
@@ -160,6 +235,7 @@ static void dl_emit_element(struct dl_ctx *c, const struct capy_layout_box *box,
     if (nidx != DL_NONE) {
       c->out->nodes[nidx].color_off = coff;
       c->out->nodes[nidx].color_len = clen;
+      c->out->nodes[nidx].dom_node = box->dom_node;
     }
   }
 
@@ -171,6 +247,7 @@ static void dl_emit_element(struct dl_ctx *c, const struct capy_layout_box *box,
       size_t alen = 0;
       size_t soff = 0;
       size_t slen = 0;
+      c->out->nodes[nidx].dom_node = box->dom_node;
       if (capy_dom_find_attr(c->dom, en, "alt", &aoff, &alen) && alen > 0) {
         size_t loff = 0;
         size_t llen = 0;
@@ -178,27 +255,67 @@ static void dl_emit_element(struct dl_ctx *c, const struct capy_layout_box *box,
         c->out->nodes[nidx].label_off = loff;
         c->out->nodes[nidx].label_len = llen;
       }
-      /* Resolve src through Fase C1 (same as <a href>) so the consumer can
-       * fetch/decode the image; an src that cannot resolve to an absolute URL
-       * leaves url_len = 0 (the consumer then shows the alt placeholder). */
-      if (capy_dom_find_attr(c->dom, en, "src", &soff, &slen) && slen > 0 &&
-          slen <= CAPY_URL_MAX_LEN) {
-        char sbuf[CAPY_URL_MAX_LEN + 1];
-        struct capy_url url;
-        memcpy(sbuf, c->dom->strings + soff, slen);
-        sbuf[slen] = '\0';
-        if (capy_url_parse(sbuf, c->base_url, &url, NULL) == CAPY_URL_OK) {
-          char ubuf[CAPY_URL_MAX_LEN + 1];
-          int sl = capy_url_serialize(&url, ubuf, sizeof(ubuf));
-          if (sl >= 0) {
-            size_t uoff = 0;
-            size_t ulen = 0;
-            dl_intern_raw(c->out, ubuf, (size_t)sl, &uoff, &ulen);
-            c->out->nodes[nidx].url_off = uoff;
-            c->out->nodes[nidx].url_len = ulen;
-          }
-        }
+      /* Resolve src (or lazy data-src fallback) or pass through data:image/. */
+      if ((capy_dom_find_attr(c->dom, en, "src", &soff, &slen) && slen > 0) ||
+          (capy_dom_find_attr(c->dom, en, "data-src", &soff, &slen) &&
+           slen > 0)) {
+        size_t uoff = 0;
+        size_t ulen = 0;
+        dl_resolve_media_url(c, c->dom->strings + soff, slen, &uoff, &ulen);
+        c->out->nodes[nidx].url_off = uoff;
+        c->out->nodes[nidx].url_len = ulen;
       }
+    }
+  }
+
+  if (strcmp(en->name, "video") == 0) {
+    size_t nidx = dl_new_node(c->out, CAPY_DL_VIDEO, box->x, box->y, box->width,
+                              box->height);
+    if (nidx != DL_NONE) {
+      size_t soff = 0;
+      size_t slen = 0;
+      size_t poff = 0;
+      size_t plen = 0;
+      size_t loff = 0;
+      size_t llen = 0;
+      uint32_t mflags = 0u;
+      c->out->nodes[nidx].dom_node = box->dom_node;
+      if (dl_find_video_src(c->dom, en, &soff, &slen)) {
+        size_t uoff = 0;
+        size_t ulen = 0;
+        dl_resolve_media_url(c, c->dom->strings + soff, slen, &uoff, &ulen);
+        c->out->nodes[nidx].url_off = uoff;
+        c->out->nodes[nidx].url_len = ulen;
+      }
+      if (capy_dom_find_attr(c->dom, en, "poster", &poff, &plen) && plen > 0) {
+        size_t puoff = 0;
+        size_t pulen = 0;
+        dl_resolve_media_url(c, c->dom->strings + poff, plen, &puoff, &pulen);
+        c->out->nodes[nidx].poster_off = puoff;
+        c->out->nodes[nidx].poster_len = pulen;
+      }
+      if ((capy_dom_find_attr(c->dom, en, "aria-label", &loff, &llen) &&
+           llen > 0) ||
+          (capy_dom_find_attr(c->dom, en, "title", &loff, &llen) && llen > 0)) {
+        size_t out_off = 0;
+        size_t out_len = 0;
+        dl_intern_raw(c->out, c->dom->strings + loff, llen, &out_off, &out_len);
+        c->out->nodes[nidx].label_off = out_off;
+        c->out->nodes[nidx].label_len = out_len;
+      }
+      if (capy_dom_find_attr(c->dom, en, "controls", NULL, NULL)) {
+        mflags |= CAPY_DL_MEDIA_CONTROLS;
+      }
+      if (capy_dom_find_attr(c->dom, en, "autoplay", NULL, NULL)) {
+        mflags |= CAPY_DL_MEDIA_AUTOPLAY;
+      }
+      if (capy_dom_find_attr(c->dom, en, "loop", NULL, NULL)) {
+        mflags |= CAPY_DL_MEDIA_LOOP;
+      }
+      if (capy_dom_find_attr(c->dom, en, "muted", NULL, NULL)) {
+        mflags |= CAPY_DL_MEDIA_MUTED;
+      }
+      c->out->nodes[nidx].media_flags = mflags;
     }
   }
 
@@ -293,6 +410,8 @@ const char *capy_dl_node_kind_name(enum capy_dl_node_kind k) {
       return "image";
     case CAPY_DL_LINK:
       return "link";
+    case CAPY_DL_VIDEO:
+      return "video";
   }
   return "unknown";
 }
