@@ -27,6 +27,7 @@
 #include "css_parse.h"
 #include "display_list.h"
 #include "dom.h"
+#include "capy_js.h"
 #include "layout.h"
 
 enum capy_page_status {
@@ -36,7 +37,8 @@ enum capy_page_status {
   CAPY_PAGE_ERR_CSS = -3,
   CAPY_PAGE_ERR_CASCADE = -4,
   CAPY_PAGE_ERR_LAYOUT = -5,
-  CAPY_PAGE_ERR_DISPLAY_LIST = -6
+  CAPY_PAGE_ERR_DISPLAY_LIST = -6,
+  CAPY_PAGE_ERR_JS_ABI = -7
 };
 
 /* Last successfully completed stage. On CAPY_PAGE_OK this is DISPLAY_LIST. */
@@ -73,6 +75,7 @@ struct capy_page {
   int script_present; /* 1 iff script markup was found and blocked */
   int truncated;      /* 1 iff any owned stage exhausted a declared budget */
   struct capy_page_warnings warnings;
+  struct capy_js_report js;
 };
 
 /*
@@ -91,6 +94,20 @@ struct capy_page {
 int capy_page_render(const char *html, size_t html_len, const char *css,
                      size_t css_len, const char *base_url,
                      long viewport_width, struct capy_page *out);
+
+/*
+ * Etapa 12 additive entry point: parses HTML, runs inline <script> elements
+ * inside the sandboxed CapyJS VM via the versioned DOM bridge (`js_policy`),
+ * and then completes CSS parse -> cascade -> layout -> display-list over the
+ * resulting DOM. Script errors (budget exhaustion, sandbox blocks, capability
+ * denials) are recorded in `out->js` without crashing the page render; an
+ * ABI version mismatch fails closed with CAPY_PAGE_ERR_JS_ABI.
+ */
+int capy_page_render_with_js(const char *html, size_t html_len, const char *css,
+                             size_t css_len, const char *base_url,
+                             long viewport_width,
+                             const struct capy_js_policy *js_policy,
+                             struct capy_page *out);
 
 const char *capy_page_status_name(enum capy_page_status status);
 const char *capy_page_stage_name(enum capy_page_stage stage);

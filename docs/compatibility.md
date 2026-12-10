@@ -741,3 +741,31 @@ The key requirements that affect CapyBrowser are:
 Until CapyAgent publishes its Ed25519 signer, CapyBrowser cannot be
 installed from a `signed` repository in production; lab tests with
 `--unsigned` repositories are possible but must never be promoted.
+
+## Sandboxed JS surface (`capy-js-dom-bridge` v1, Etapa 12 — `v0.7.0`)
+
+Etapa 12 introduces sandboxed dynamic execution without adding OS syscalls or
+libc heap requirements to `capy-browser-core`.
+
+- **Architecture decision (CapyJS vs QuickJS):** `CapyBrowser` implements
+  **CapyJS** inside `src/js/` as a pure, freestanding C11, allocation-free,
+  zero-syscall interpreter over the caller-owned DOM arena. QuickJS remains a
+  deferred option for environments with full POSIX/`malloc`/`libm` support
+  (after CapyOS Etapa 13 `CapyLX`).
+- **Additive entry point:** `capy_page_render` remains 100% static and never
+  executes scripts. Callers opting into Etapa 12 use
+  `capy_page_render_with_js(html, html_len, css, css_len, base_url, vw, &policy, &page)`
+  or `capy_js_run_page_scripts` / `capy_js_eval`.
+- **Versioned DOM bridge (`CAPY_JS_DOM_BRIDGE_ABI_VERSION == 1`):**
+  Every capability check (`READ_TITLE`, `WRITE_TITLE`, `GET_BY_ID`,
+  `READ_TEXT`, `WRITE_TEXT`, `READ_ATTR`, `WRITE_ATTR`, `CONSOLE_LOG`),
+  attribute allow-list, URL-scheme guard (blocking `javascript:`, `vbscript:`,
+  `data:`, `file:`, `blob:` and inline `on*` attributes), and hostile global/property
+  denylist (`eval`, `Function`, `syscall`, `process`, `__proto__`, `constructor`,
+  `cookie`, `innerHTML`, `window`, `globalThis`, `fetch`) is enforced in
+  `src/js/capy_js_bridge.c`. External `<script src="...">` elements are never
+  fetched or executed by the core.
+- **Deterministic execution budgets:** `struct capy_js_budget` caps `max_steps`,
+  `max_call_depth`, `max_dom_mutations`, `max_string_bytes`, and `max_scripts`,
+  stopping infinite loops, deep recursion, and string memory bombs cleanly with
+  fail-closed status codes.
