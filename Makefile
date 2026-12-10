@@ -16,6 +16,7 @@ DL_SRC := src/displaylist/display_list.c
 DOWNLOAD_SRC := src/download/download.c
 SESSION_SRC := src/session/session.c
 FORMS_SRC := src/forms/forms.c
+JS_SRC := src/js/capy_js_lexer.c src/js/capy_js_bridge.c src/js/capy_js_vm.c src/js/capy_js_eval.c
 PAGE_SRC := src/page/page_render.c
 # HTML parser reuses the C2 tokenizer + entity decoder.
 HTML_DEPS := src/text/html_entities.c src/text/html_tokenizer.c
@@ -31,6 +32,7 @@ DL_TEST_BIN := $(BUILD_DIR)/test_displaylist
 DOWNLOAD_TEST_BIN := $(BUILD_DIR)/test_download
 SESSION_TEST_BIN := $(BUILD_DIR)/test_session
 FORMS_TEST_BIN := $(BUILD_DIR)/test_forms
+JS_TEST_BIN := $(BUILD_DIR)/test_js
 PAGE_TEST_BIN := $(BUILD_DIR)/test_page
 HARNESS_TEST_BIN := $(BUILD_DIR)/test_harness
 VERSION_STR := $(shell cat VERSION)
@@ -42,7 +44,7 @@ HOST_LIB_SRC := host/fetch.c
 HOST_SRC := host/capybrowse.c $(HOST_LIB_SRC)
 HOST_DEPS := $(URL_SRC) $(TEXT_SRC) $(SESSION_SRC) $(DOWNLOAD_SRC)
 HOST_INCLUDES := -Ihost -Isrc/url -Isrc/text -Isrc/session -Isrc/download
-PAGE_INCLUDES := -Isrc/page -Isrc/html -Isrc/text -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/url
+PAGE_INCLUDES := -Isrc/page -Isrc/js -Isrc/html -Isrc/text -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/url
 HOST_BIN := $(BUILD_DIR)/capybrowse
 HOST_TEST_BIN := $(BUILD_DIR)/test_host
 
@@ -85,9 +87,9 @@ REMOTE_REPOSITORY ?= henriquefarisco/CapyBrowser
 REMOTE_TAG ?= v$(VERSION_STR)
 MODULES_INDEX_URL ?=
 
-.PHONY: all clean lint lint-extra security security-extra test test-url test-text test-image test-html test-harness capybrowse capybrowse-net test-net test-host test-css test-cascade test-layout test-displaylist test-page test-download test-session test-forms validate version-check package package-clean release-check release-check-remote
+.PHONY: all clean lint lint-extra security security-extra test test-url test-text test-image test-html test-harness capybrowse capybrowse-net test-net test-host test-css test-cascade test-layout test-displaylist test-js test-page test-download test-session test-forms validate version-check package package-clean release-check release-check-remote
 
-all: test test-url test-text test-image test-html test-harness capybrowse test-host test-css test-cascade test-layout test-displaylist test-page test-download test-session test-forms
+all: test test-url test-text test-image test-html test-harness capybrowse test-host test-css test-cascade test-layout test-displaylist test-js test-page test-download test-session test-forms
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -166,9 +168,13 @@ $(LAYOUT_TEST_BIN): $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(HTML_SRC) $(HTML_D
 test-displaylist: $(DL_TEST_BIN) ; $(DL_TEST_BIN) tests/fixtures/display-list
 $(DL_TEST_BIN): $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_displaylist.c src/displaylist/display_list.h src/layout/layout.h src/css/cascade.h src/css/css_parse.h src/html/dom.h src/url/url_parse.h tests/harness/capy_test.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/displaylist -Isrc/layout -Isrc/css -Isrc/html -Isrc/text -Isrc/url -Itests/harness $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_displaylist.c $(LDFLAGS) -o $@ && chmod 755 $@
 
+# Sandboxed CapyJS VM + DOM bridge test (Etapa 12).
+test-js: $(JS_TEST_BIN) ; $(JS_TEST_BIN)
+$(JS_TEST_BIN): $(JS_SRC) $(PAGE_SRC) $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js.c src/js/capy_js.h src/page/page_render.h tests/harness/capy_test.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) $(PAGE_INCLUDES) -Itests/harness $(JS_SRC) $(PAGE_SRC) $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js.c $(LDFLAGS) -o $@ && chmod 755 $@
+
 # Production page-pipeline test: one API composes DOM -> CSS -> layout -> DL.
 test-page: $(PAGE_TEST_BIN) ; $(PAGE_TEST_BIN) tests/fixtures/page
-$(PAGE_TEST_BIN): $(PAGE_SRC) $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_page.c src/page/page_render.h tests/harness/capy_test.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) $(PAGE_INCLUDES) -Itests/harness $(PAGE_SRC) $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_page.c $(LDFLAGS) -o $@ && chmod 755 $@
+$(PAGE_TEST_BIN): $(PAGE_SRC) $(JS_SRC) $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_page.c src/page/page_render.h tests/harness/capy_test.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) $(PAGE_INCLUDES) -Itests/harness $(PAGE_SRC) $(JS_SRC) $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(CSS_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_page.c $(LDFLAGS) -o $@ && chmod 755 $@
 
 # Download decision test: HTTPS-first + filename sanitization (consumes C1).
 test-download: $(DOWNLOAD_TEST_BIN) ; $(DOWNLOAD_TEST_BIN)
@@ -182,9 +188,9 @@ $(SESSION_TEST_BIN): $(SESSION_SRC) $(URL_SRC) tests/test_session.c src/session/
 test-forms: $(FORMS_TEST_BIN) ; $(FORMS_TEST_BIN)
 $(FORMS_TEST_BIN): $(FORMS_SRC) $(URL_SRC) tests/test_forms.c src/forms/forms.h src/url/url_parse.h tests/harness/capy_test.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/forms -Isrc/url -Itests/harness $(FORMS_SRC) $(URL_SRC) tests/test_forms.c $(LDFLAGS) -o $@ && chmod 755 $@
 
-# Syntax-only coverage for the CSS, cascade, host, layout, display-list, download, session and forms modules (tab-free via
+# Syntax-only coverage for the CSS, cascade, host, layout, display-list, download, session, forms and js modules (tab-free via
 # the semicolon recipe form); folded into lint as a prerequisite.
-lint-extra: ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -fsyntax-only $(CSS_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -Isrc/html -fsyntax-only $(CASCADE_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) $(HOST_INCLUDES) -fsyntax-only $(HOST_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/layout -Isrc/css -Isrc/html -fsyntax-only $(LAYOUT_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/displaylist -Isrc/layout -Isrc/css -Isrc/html -Isrc/url -fsyntax-only $(DL_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/download -Isrc/url -fsyntax-only $(DOWNLOAD_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/session -Isrc/url -fsyntax-only $(SESSION_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/forms -Isrc/url -fsyntax-only $(FORMS_SRC)
+lint-extra: ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -fsyntax-only $(CSS_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -Isrc/html -fsyntax-only $(CASCADE_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) $(HOST_INCLUDES) -fsyntax-only $(HOST_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/layout -Isrc/css -Isrc/html -fsyntax-only $(LAYOUT_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/displaylist -Isrc/layout -Isrc/css -Isrc/html -Isrc/url -fsyntax-only $(DL_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/download -Isrc/url -fsyntax-only $(DOWNLOAD_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/session -Isrc/url -fsyntax-only $(SESSION_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/forms -Isrc/url -fsyntax-only $(FORMS_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/html -fsyntax-only $(JS_SRC)
 lint: lint-extra
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only $(SRC)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/url -fsyntax-only $(URL_SRC)
@@ -194,8 +200,8 @@ lint: lint-extra
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(PAGE_INCLUDES) -fsyntax-only $(PAGE_SRC)
 	git -c core.whitespace=cr-at-eol diff --check
 
-# Hardened syntax-only coverage for the CSS, cascade, host, layout, display-list, download, session and forms modules.
-security-extra: ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(CSS_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -Isrc/html -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(CASCADE_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) $(HOST_INCLUDES) -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(HOST_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/layout -Isrc/css -Isrc/html -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(LAYOUT_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/displaylist -Isrc/layout -Isrc/css -Isrc/html -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(DL_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/download -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(DOWNLOAD_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/session -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(SESSION_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/forms -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(FORMS_SRC)
+# Hardened syntax-only coverage for the CSS, cascade, host, layout, display-list, download, session, forms and js modules.
+security-extra: ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(CSS_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -Isrc/html -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(CASCADE_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) $(HOST_INCLUDES) -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(HOST_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/layout -Isrc/css -Isrc/html -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(LAYOUT_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/displaylist -Isrc/layout -Isrc/css -Isrc/html -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(DL_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/download -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(DOWNLOAD_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/session -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(SESSION_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/forms -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(FORMS_SRC) && $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/html -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(JS_SRC)
 security: security-extra
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(SRC)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/url -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(URL_SRC)
@@ -207,7 +213,7 @@ security: security-extra
 version-check:
 	$(PYTHON) tools/release_gate.py metadata --root .
 
-validate: lint security test test-url test-text test-image test-html test-harness capybrowse test-host test-css test-cascade test-layout test-displaylist test-page test-download test-session test-forms version-check
+validate: lint security test test-url test-text test-image test-html test-harness capybrowse test-host test-css test-cascade test-layout test-displaylist test-js test-page test-download test-session test-forms version-check
 
 # package: build the artefact + manifest the in-tree CapyOS adapter
 # consumes (see CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md).

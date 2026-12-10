@@ -110,6 +110,37 @@ int capy_dom_find_attr(const struct capy_dom_doc *doc,
                        const struct capy_dom_node *node, const char *name,
                        size_t *value_off, size_t *value_len);
 
+/* Find the first element node whose lower-cased "id" attribute equals `id`.
+ * Returns the node index or CAPY_DOM_NONE. */
+size_t capy_dom_find_by_id(const struct capy_dom_doc *doc, const char *id,
+                           size_t id_len);
+
+/* Copy concatenated text of the first <title> element into `out` (NUL-terminated
+ * when `out_cap > 0`). Returns bytes written (excluding NUL). */
+size_t capy_dom_get_title(const struct capy_dom_doc *doc, char *out,
+                          size_t out_cap);
+
+/* Replace or create the <title> element text in `doc`. Returns 1 on success,
+ * 0 on invalid arguments or arena exhaustion. */
+int capy_dom_set_title(struct capy_dom_doc *doc, const char *title,
+                       size_t title_len);
+
+/* Collect concatenated text descendants of `node_idx` into `out` (NUL-terminated
+ * when `out_cap > 0`). Returns bytes written (excluding NUL). */
+size_t capy_dom_get_text(const struct capy_dom_doc *doc, size_t node_idx,
+                         char *out, size_t out_cap);
+
+/* Replace `node_idx`'s children with a single text node containing `text`.
+ * Returns 1 on success, 0 on invalid node or arena exhaustion. */
+int capy_dom_set_text(struct capy_dom_doc *doc, size_t node_idx,
+                      const char *text, size_t text_len);
+
+/* Set (or append) an element attribute (name lower-cased). Returns 1 on success,
+ * 0 on invalid node/name or arena/attribute pool exhaustion. */
+int capy_dom_set_attr(struct capy_dom_doc *doc, size_t node_idx,
+                      const char *name, size_t name_len,
+                      const char *value, size_t value_len);
+
 const char *capy_dom_warning_name(enum capy_dom_warning w);
 
 #endif /* CAPY_DOM_H */

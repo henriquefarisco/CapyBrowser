@@ -3,8 +3,9 @@
 **Status:** proposta de planejamento de produto/engenharia. Subordinada
 aos documentos de contrato; não altera ABI nem limites até ser refletida
 em `compatibility.md` e na matriz cross-repo do CapyOS.
-**Versão atual:** `0.6.8` (core textual publicado desde `v0.6.0`; pipeline
-gráfico estático e URL de imagem resolvida consumidos pela Etapa 7).
+**Versão atual:** `0.7.0` (core textual publicado desde `v0.6.0`; pipeline
+gráfico estático e URL de imagem resolvida consumidos pela Etapa 7; engine
+CapyJS sandboxed + `capy-js-dom-bridge v1` para a Etapa 12).
 **Pin CapyOS:** `0.10.0-alpha.2+20260904` (ver [`compatibility.md`](compatibility.md)).
 **Política de gate:** `make validate` e `make release-check` são offline e
 rodam localmente/na CI. A verificação de tag, GitHub Release, assets e índice é
