@@ -39,11 +39,15 @@ enum capy_dl_status {
 
 /* Node kinds. Additive: append new kinds; never renumber. */
 enum capy_dl_node_kind {
-  CAPY_DL_TEXT = 0,  /* a run of text */
-  CAPY_DL_RECT = 1,  /* a filled rectangle (e.g. a background) */
-  CAPY_DL_IMAGE = 2, /* an image: alt label + resolved src URL (no decode here) */
-  CAPY_DL_LINK = 3,  /* a link bound with a resolved absolute URL */
-  CAPY_DL_VIDEO = 4  /* a video element: src + optional poster + media flags */
+  CAPY_DL_TEXT = 0,   /* a run of text */
+  CAPY_DL_RECT = 1,   /* a filled rectangle (e.g. a background) */
+  CAPY_DL_IMAGE = 2,  /* an image: alt label + resolved src URL (no decode here) */
+  CAPY_DL_LINK = 3,   /* a link bound with a resolved absolute URL */
+  CAPY_DL_VIDEO = 4,  /* a video element: src + optional poster + media flags */
+  CAPY_DL_INPUT = 5,  /* an <input>/<textarea>: label, value, form action, input flags */
+  CAPY_DL_BUTTON = 6, /* a <button> or <input type=submit|button>: text, form action */
+  CAPY_DL_CANVAS = 7, /* a <canvas>: dom_node + cell box sized from width/height */
+  CAPY_DL_HR = 8      /* a horizontal divider rule <hr> */
 };
 
 /* Media flags for CAPY_DL_VIDEO (additive bitmask). */
@@ -51,6 +55,23 @@ enum capy_dl_node_kind {
 #define CAPY_DL_MEDIA_AUTOPLAY (1u << 1)
 #define CAPY_DL_MEDIA_LOOP     (1u << 2)
 #define CAPY_DL_MEDIA_MUTED    (1u << 3)
+
+/* Input type & state bitmask for CAPY_DL_INPUT / CAPY_DL_BUTTON (media_flags). */
+#define CAPY_DL_INPUT_TEXT     (1u << 0)
+#define CAPY_DL_INPUT_SEARCH   (1u << 1)
+#define CAPY_DL_INPUT_PASSWORD (1u << 2)
+#define CAPY_DL_INPUT_SUBMIT   (1u << 3)
+#define CAPY_DL_INPUT_HIDDEN   (1u << 4)
+#define CAPY_DL_INPUT_CHECKBOX (1u << 5)
+#define CAPY_DL_INPUT_RADIO    (1u << 6)
+#define CAPY_DL_INPUT_TEXTAREA (1u << 7)
+#define CAPY_DL_INPUT_CHECKED  (1u << 8)
+#define CAPY_DL_INPUT_DISABLED (1u << 9)
+
+/* Additive general node flags (stored in media_flags). */
+#define CAPY_DL_NODE_FLAG_DOWNLOAD (1u << 16) /* <a download> */
+#define CAPY_DL_NODE_FLAG_SUBMIT   (1u << 17) /* button/input submits enclosing form */
+#define CAPY_DL_NODE_FLAG_POST     (1u << 18) /* enclosing form uses POST */
 
 enum capy_dl_warning {
   CAPY_DL_WARN_NODE_BUDGET = 1,  /* node pool full */

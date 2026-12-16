@@ -519,6 +519,219 @@ int capy_dom_attach_child(struct capy_dom_doc *doc, size_t parent_idx,
   return 1;
 }
 
+static int dom_is_space(unsigned char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+static int dom_eq_ci(const char *s, size_t len, const char *lit) {
+  size_t i;
+  size_t llen = strlen(lit);
+  if (len != llen) return 0;
+  for (i = 0; i < llen; i++) {
+    if (dom_to_lower((unsigned char)s[i]) != dom_to_lower((unsigned char)lit[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void dom_copy_bounded(char *dst, size_t cap, const char *src,
+                             size_t len) {
+  size_t take;
+  if (!dst || cap == 0) return;
+  take = len < cap - 1u ? len : cap - 1u;
+  if (take > 0 && src) memcpy(dst, src, take);
+  dst[take] = '\0';
+}
+
+size_t capy_dom_find_enclosing_form(const struct capy_dom_doc *doc,
+                                    size_t node_idx) {
+  size_t cur = node_idx;
+  size_t guard = 0;
+  if (!doc || node_idx >= doc->node_count) return CAPY_DOM_NONE;
+  while (cur != CAPY_DOM_NONE && cur < doc->node_count &&
+         guard++ <= CAPY_DOM_MAX_NODES) {
+    if (doc->nodes[cur].type == CAPY_DOM_ELEMENT &&
+        strcmp(doc->nodes[cur].name, "form") == 0) {
+      return cur;
+    }
+    cur = doc->nodes[cur].parent;
+  }
+  return CAPY_DOM_NONE;
+}
+
+static void dom_select_value(const struct capy_dom_doc *doc, size_t select_idx,
+                             char *out, size_t out_cap) {
+  size_t child, first_opt = CAPY_DOM_NONE, sel_opt = CAPY_DOM_NONE, pick;
+  size_t voff = 0, vlen = 0;
+  out[0] = '\0';
+  if (capy_dom_find_attr(doc, &doc->nodes[select_idx], "value", &voff, &vlen)) {
+    dom_copy_bounded(out, out_cap, doc->strings + voff, vlen);
+    return;
+  }
+  child = doc->nodes[select_idx].first_child;
+  while (child != CAPY_DOM_NONE && child < doc->node_count) {
+    const struct capy_dom_node *cn = &doc->nodes[child];
+    if (cn->type == CAPY_DOM_ELEMENT && strcmp(cn->name, "option") == 0) {
+      if (first_opt == CAPY_DOM_NONE) first_opt = child;
+      if (capy_dom_find_attr(doc, cn, "selected", NULL, NULL)) {
+        sel_opt = child;
+        break;
+      }
+    }
+    child = cn->next_sibling;
+  }
+  pick = (sel_opt != CAPY_DOM_NONE) ? sel_opt : first_opt;
+  if (pick == CAPY_DOM_NONE) return;
+  if (capy_dom_find_attr(doc, &doc->nodes[pick], "value", &voff, &vlen)) {
+    dom_copy_bounded(out, out_cap, doc->strings + voff, vlen);
+  } else {
+    (void)capy_dom_get_text(doc, pick, out, out_cap);
+  }
+}
+
+static void dom_collect_form_node(const struct capy_dom_doc *doc,
+                                  size_t node_idx, size_t submit_node,
+                                  struct capy_dom_form_info *out) {
+  const struct capy_dom_node *n = &doc->nodes[node_idx];
+  size_t noff = 0, nlen = 0, voff = 0, vlen = 0, toff = 0, tlen = 0, k;
+  struct capy_dom_form_field *f;
+  char ltype[24];
+
+  if (n->type != CAPY_DOM_ELEMENT ||
+      out->field_count >= CAPY_DOM_FORM_MAX_FIELDS ||
+      capy_dom_find_attr(doc, n, "disabled", NULL, NULL) ||
+      !capy_dom_find_attr(doc, n, "name", &noff, &nlen) || nlen == 0) {
+    return;
+  }
+
+  if (strcmp(n->name, "input") == 0) {
+    if (capy_dom_find_attr(doc, n, "type", &toff, &tlen) && tlen > 0) {
+      size_t take = tlen < sizeof(ltype) - 1u ? tlen : sizeof(ltype) - 1u;
+      for (k = 0; k < take; k++) {
+        ltype[k] = dom_to_lower((unsigned char)doc->strings[toff + k]);
+      }
+      ltype[take] = '\0';
+    } else {
+      dom_copy_bounded(ltype, sizeof(ltype), "text", 4u);
+    }
+    if (strcmp(ltype, "button") == 0 || strcmp(ltype, "reset") == 0 ||
+        strcmp(ltype, "file") == 0) {
+      return;
+    }
+    if ((strcmp(ltype, "submit") == 0 || strcmp(ltype, "image") == 0) &&
+        node_idx != submit_node) {
+      return;
+    }
+    if ((strcmp(ltype, "checkbox") == 0 || strcmp(ltype, "radio") == 0) &&
+        !capy_dom_find_attr(doc, n, "checked", NULL, NULL)) {
+      return;
+    }
+    f = &out->fields[out->field_count++];
+    f->dom_node = node_idx;
+    dom_copy_bounded(f->name, sizeof(f->name), doc->strings + noff, nlen);
+    dom_copy_bounded(f->type, sizeof(f->type), ltype, strlen(ltype));
+    f->is_submit = (strcmp(ltype, "submit") == 0 || strcmp(ltype, "image") == 0);
+    if (capy_dom_find_attr(doc, n, "value", &voff, &vlen)) {
+      dom_copy_bounded(f->value, sizeof(f->value), doc->strings + voff, vlen);
+    } else if (strcmp(ltype, "checkbox") == 0 || strcmp(ltype, "radio") == 0) {
+      dom_copy_bounded(f->value, sizeof(f->value), "on", 2u);
+    } else {
+      f->value[0] = '\0';
+    }
+    return;
+  }
+
+  if (strcmp(n->name, "textarea") == 0) {
+    f = &out->fields[out->field_count++];
+    f->dom_node = node_idx;
+    dom_copy_bounded(f->name, sizeof(f->name), doc->strings + noff, nlen);
+    dom_copy_bounded(f->type, sizeof(f->type), "textarea", 8u);
+    f->is_submit = 0;
+    if (capy_dom_find_attr(doc, n, "value", &voff, &vlen)) {
+      dom_copy_bounded(f->value, sizeof(f->value), doc->strings + voff, vlen);
+    } else {
+      (void)capy_dom_get_text(doc, node_idx, f->value, sizeof(f->value));
+    }
+    return;
+  }
+
+  if (strcmp(n->name, "select") == 0) {
+    f = &out->fields[out->field_count++];
+    f->dom_node = node_idx;
+    dom_copy_bounded(f->name, sizeof(f->name), doc->strings + noff, nlen);
+    dom_copy_bounded(f->type, sizeof(f->type), "select", 6u);
+    f->is_submit = 0;
+    dom_select_value(doc, node_idx, f->value, sizeof(f->value));
+    return;
+  }
+
+  if (strcmp(n->name, "button") == 0 && node_idx == submit_node) {
+    if (capy_dom_find_attr(doc, n, "type", &toff, &tlen) && tlen > 0 &&
+        !dom_eq_ci(doc->strings + toff, tlen, "submit")) {
+      return;
+    }
+    f = &out->fields[out->field_count++];
+    f->dom_node = node_idx;
+    dom_copy_bounded(f->name, sizeof(f->name), doc->strings + noff, nlen);
+    dom_copy_bounded(f->type, sizeof(f->type), "submit", 6u);
+    f->is_submit = 1;
+    if (capy_dom_find_attr(doc, n, "value", &voff, &vlen)) {
+      dom_copy_bounded(f->value, sizeof(f->value), doc->strings + voff, vlen);
+    } else {
+      f->value[0] = '\0';
+    }
+  }
+}
+
+static void dom_collect_form_walk(const struct capy_dom_doc *doc,
+                                  size_t node_idx, size_t submit_node,
+                                  size_t depth,
+                                  struct capy_dom_form_info *out) {
+  size_t child;
+  if (depth > CAPY_DOM_MAX_DEPTH || node_idx >= doc->node_count ||
+      out->field_count >= CAPY_DOM_FORM_MAX_FIELDS) {
+    return;
+  }
+  dom_collect_form_node(doc, node_idx, submit_node, out);
+  child = doc->nodes[node_idx].first_child;
+  while (child != CAPY_DOM_NONE && child < doc->node_count) {
+    dom_collect_form_walk(doc, child, submit_node, depth + 1u, out);
+    child = doc->nodes[child].next_sibling;
+  }
+}
+
+int capy_dom_collect_form_fields(const struct capy_dom_doc *doc,
+                                 size_t form_or_control_node,
+                                 size_t submit_node,
+                                 struct capy_dom_form_info *out) {
+  size_t form_idx;
+  if (!out) return 0;
+  memset(out, 0, sizeof(*out));
+  out->form_node = CAPY_DOM_NONE;
+  if (!doc || form_or_control_node >= doc->node_count) return 0;
+  form_idx = capy_dom_find_enclosing_form(doc, form_or_control_node);
+  if (form_idx != CAPY_DOM_NONE) {
+    const struct capy_dom_node *fn = &doc->nodes[form_idx];
+    size_t aoff = 0, alen = 0, moff = 0, mlen = 0;
+    out->form_node = form_idx;
+    if (capy_dom_find_attr(doc, fn, "action", &aoff, &alen)) {
+      dom_copy_bounded(out->action, sizeof(out->action), doc->strings + aoff,
+                       alen);
+    }
+    if (capy_dom_find_attr(doc, fn, "method", &moff, &mlen)) {
+      const char *m = doc->strings + moff;
+      while (mlen > 0 && dom_is_space((unsigned char)m[0])) { m++; mlen--; }
+      while (mlen > 0 && dom_is_space((unsigned char)m[mlen - 1u])) mlen--;
+      if (dom_eq_ci(m, mlen, "post")) out->is_post = 1;
+    }
+    dom_collect_form_walk(doc, form_idx, submit_node, 0u, out);
+    return 1;
+  }
+  dom_collect_form_node(doc, form_or_control_node, submit_node, out);
+  return out->field_count > 0;
+}
+
 const char *capy_dom_warning_name(enum capy_dom_warning w) {
   switch (w) {
     case CAPY_DOM_WARN_INPUT_TRUNCATED:

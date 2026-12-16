@@ -166,3 +166,131 @@ int capy_html_parse(const char *html, size_t html_len,
 
   return CAPY_DOM_OK;
 }
+
+static char meta_lower(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+}
+
+static int meta_is_space(unsigned char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+static int meta_eq_ci(const char *s, size_t len, const char *lit) {
+  size_t i, n = strlen(lit);
+  if (len != n) return 0;
+  for (i = 0; i < n; i++) {
+    if (meta_lower((unsigned char)s[i]) != meta_lower((unsigned char)lit[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int meta_starts_with_ci(const char *s, size_t len, const char *pfx) {
+  size_t i, n = strlen(pfx);
+  if (len < n) return 0;
+  for (i = 0; i < n; i++) {
+    if (meta_lower((unsigned char)s[i]) != meta_lower((unsigned char)pfx[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int meta_url_safe(const char *u, size_t len) {
+  size_t i;
+  if (len == 0) return 0;
+  for (i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)u[i];
+    if (c < 0x20u || c == 0x7Fu) return 0;
+  }
+  if (meta_starts_with_ci(u, len, "javascript:") ||
+      meta_starts_with_ci(u, len, "vbscript:") ||
+      meta_starts_with_ci(u, len, "data:") ||
+      meta_starts_with_ci(u, len, "file:") ||
+      meta_starts_with_ci(u, len, "blob:")) {
+    return 0;
+  }
+  return 1;
+}
+
+int capy_dom_find_meta_refresh(const struct capy_dom_doc *dom,
+                               unsigned int *delay_sec_out, char *url_out,
+                               size_t url_cap) {
+  size_t i;
+  if (delay_sec_out) *delay_sec_out = 0u;
+  if (url_out && url_cap > 0) url_out[0] = '\0';
+  if (!dom || (url_out && url_cap == 0) || (!url_out && url_cap > 0)) {
+    return 0;
+  }
+  for (i = 0; i < dom->node_count; i++) {
+    const struct capy_dom_node *n = &dom->nodes[i];
+    size_t eoff = 0, elen = 0, coff = 0, clen = 0, p = 0, ustart, uend;
+    const char *e;
+    const char *c;
+    unsigned int delay = 0u;
+    if (n->type != CAPY_DOM_ELEMENT || strcmp(n->name, "meta") != 0) continue;
+    if (!capy_dom_find_attr(dom, n, "http-equiv", &eoff, &elen) ||
+        !capy_dom_find_attr(dom, n, "content", &coff, &clen)) {
+      continue;
+    }
+    e = dom->strings + eoff;
+    while (elen > 0 && meta_is_space((unsigned char)e[0])) { e++; elen--; }
+    while (elen > 0 && meta_is_space((unsigned char)e[elen - 1u])) elen--;
+    if (!meta_eq_ci(e, elen, "refresh")) continue;
+    c = dom->strings + coff;
+    while (p < clen && meta_is_space((unsigned char)c[p])) p++;
+    while (p < clen && c[p] >= '0' && c[p] <= '9') {
+      unsigned int d = (unsigned int)(c[p] - '0');
+      if (delay < 86400u) {
+        delay = delay * 10u + d;
+        if (delay > 86400u) delay = 86400u;
+      }
+      p++;
+    }
+    if (p < clen && c[p] == '.') {
+      p++;
+      while (p < clen && c[p] >= '0' && c[p] <= '9') p++;
+    }
+    while (p < clen && meta_is_space((unsigned char)c[p])) p++;
+    if (p >= clen || (c[p] != ';' && c[p] != ',')) continue;
+    p++;
+    while (p < clen && meta_is_space((unsigned char)c[p])) p++;
+    if (p + 3u <= clen && meta_starts_with_ci(c + p, clen - p, "url")) {
+      size_t q = p + 3u;
+      while (q < clen && meta_is_space((unsigned char)c[q])) q++;
+      if (q < clen && c[q] == '=') {
+        p = q + 1u;
+        while (p < clen && meta_is_space((unsigned char)c[p])) p++;
+      }
+    }
+    ustart = p;
+    uend = clen;
+    while (uend > ustart && meta_is_space((unsigned char)c[uend - 1u])) uend--;
+    if (uend > ustart && (c[ustart] == '"' || c[ustart] == '\'')) {
+      char quote = c[ustart++];
+      if (uend > ustart && c[uend - 1u] == quote) {
+        uend--;
+      } else {
+        size_t q = ustart;
+        while (q < uend && c[q] != quote) q++;
+        uend = q;
+      }
+      while (ustart < uend && meta_is_space((unsigned char)c[ustart])) ustart++;
+      while (uend > ustart && meta_is_space((unsigned char)c[uend - 1u])) uend--;
+    }
+    if (!meta_url_safe(c + ustart, uend - ustart)) continue;
+    if (url_out) {
+      size_t ulen = uend - ustart;
+      if (ulen >= url_cap) {
+        url_out[0] = '\0';
+        return 0;
+      }
+      memcpy(url_out, c + ustart, ulen);
+      url_out[ulen] = '\0';
+    }
+    if (delay_sec_out) *delay_sec_out = delay;
+    return 1;
+  }
+  return 0;
+}
