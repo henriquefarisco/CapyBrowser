@@ -5,8 +5,8 @@
 #include "dom_internal.h"
 #include "html_tokenizer.h"
 
-/* Input budget, aligned with the HTML-to-text surface (Fase C2). */
-#define CAPY_HTML_PARSE_MAX_INPUT (256u * 1024u)
+/* Input budget for full modern HTML documents (4 MiB). */
+#define CAPY_HTML_PARSE_MAX_INPUT (4u * 1024u * 1024u)
 
 static int is_void_element(const char *name) {
   static const char *const voids[] = {
@@ -94,6 +94,11 @@ int capy_html_parse(const char *html, size_t html_len,
             (strcmp(doc->nodes[parent].name, "script") == 0 ||
              strcmp(doc->nodes[parent].name, "style") == 0)) {
           decode = 0; /* script/style content is not entity-decoded */
+          if (strcmp(doc->nodes[parent].name, "script") == 0 &&
+              (tok.text_len > 131072u ||
+               doc->string_len + tok.text_len > (CAPY_DOM_STRING_ARENA / 2u))) {
+            break; /* skip huge inline script/hydration blobs to preserve DOM */
+          }
         }
         capy_dom_intern(doc, tok.text, tok.text_len, 0, decode, &off, &len);
         if (len > 0) {

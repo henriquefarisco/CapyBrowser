@@ -44,6 +44,14 @@ typedef size_t (*j2_query_fn)(void *ctx, const struct capy_dom_doc *doc,
                               size_t sel_len, size_t *out_nodes,
                               size_t max_out);
 
+/* Optional layout rect query hook for getBoundingClientRect(). */
+typedef int (*j2_rect_fn)(void *ctx, size_t dom_node, int32_t *x, int32_t *y,
+                          int32_t *w, int32_t *h);
+
+/* Optional document.cookie hooks (RFC 6265 jar hiding HttpOnly cookies). */
+typedef int (*j2_cookie_get_fn)(void *ctx, char *out, size_t cap);
+typedef void (*j2_cookie_set_fn)(void *ctx, const char *hdr_line);
+
 struct j2_hooks {
   j2_alloc_fn alloc;
   j2_free_fn free;
@@ -54,6 +62,9 @@ struct j2_hooks {
   j2_storage_del_fn storage_del;
   j2_storage_clr_fn storage_clr;
   j2_query_fn query_all;
+  j2_rect_fn get_rect;
+  j2_cookie_get_fn cookie_get;
+  j2_cookie_set_fn cookie_set;
   void *user_ctx;
 };
 
@@ -75,7 +86,8 @@ enum j2_val_kind {
   J2_MAP,
   J2_SET,
   J2_TYPED,
-  J2_DOM_NODE
+  J2_DOM_NODE,
+  J2_SYMBOL
 };
 
 struct j2_gc_hdr {
@@ -134,12 +146,29 @@ struct j2_obj {
   size_t canvas_idx;
   uint8_t is_canvas_ctx;
   uint8_t is_xhr;
+  uint8_t is_headers;
+  uint8_t is_url;
+  uint8_t is_usp;
+  uint8_t is_mediasource;
+  uint8_t is_sourcebuffer;
+  uint8_t is_observer;
+  uint8_t is_selection;
+  uint8_t is_range;
+  uint8_t is_clipboard;
+  uint8_t is_arraybuf;
+  uint8_t is_dataview;
+  uint8_t is_textenc;
+  uint8_t is_textdec;
+  uint8_t is_domparser;
+  uint8_t mse_id;
   uint8_t is_event;
   uint8_t ev_prevented;
   uint8_t ev_stopped;
+  uint8_t ev_bubbles;
   uint8_t is_error;
   uint8_t is_date;
   double date_ms;
+  struct j2_typed *backing;
 };
 
 struct j2_arr {
@@ -228,7 +257,7 @@ struct j2_map {
 
 struct j2_typed {
   struct j2_gc_hdr hdr;
-  int elem_kind; /* 1=Uint8, 4=Int32, 8=Float64 */
+  int elem_kind; /* 1=Uint8, 4=Int32, 5=Float32, 8=Float64 */
   size_t len;
   uint8_t *bytes;
 };
@@ -247,8 +276,29 @@ struct j2_timer {
   struct j2_val fn;
 };
 
+#define J2_MSE_MAX_SLOTS 8u
+#define J2_MSE_SLOT_CAP (8u * 1024u * 1024u)
+#define J2_PENDING_SCRIPTS_MAX 16u
+
+struct j2_mse_slot {
+  int active;
+  int ended;
+  char mime[64];
+  uint8_t *bytes;
+  size_t len;
+  size_t cap;
+};
+
+struct j2_observer {
+  int active;
+  int kind; /* 1=Mutation, 2=Resize, 3=Intersection */
+  struct j2_val cb;
+  size_t target_node;
+};
+
 struct j2_listener {
   int active;
+  uint8_t capture;
   char event_type[24];
   size_t target_node; /* CAPY_DOM_NONE = window/document */
   struct j2_val fn;
@@ -296,11 +346,13 @@ struct j2_vm {
   size_t mtask_head;
   size_t mtask_tail;
 
-  /* Timers, rAF, listeners */
+  /* Timers, rAF, listeners, observers */
   struct j2_timer timers[32];
   struct j2_timer rafs[16];
   struct j2_listener listeners[64];
+  struct j2_observer observers[16];
   uint32_t next_timer_id;
+  uint32_t next_sym_id;
 
   /* Live scripts retained so closures/functions reference valid source text */
   struct j2_script_chunk *scripts;
@@ -310,6 +362,7 @@ struct j2_vm {
   uint32_t max_steps;
   uint32_t depth;
   int flow; /* 0=none, 1=return, 2=break, 3=continue, 4=throw */
+  char flow_label[32];
   struct j2_val flow_val;
   struct j2_val thrown_val;
   int has_error;
@@ -320,8 +373,18 @@ struct j2_vm {
   char pending_redirect[CAPY_URL_MAX_LEN + 1u];
   int has_pending_redirect;
   char cookie_jar[512];
+  char clipboard[2048];
+  char selection_text[1024];
+  size_t selection_node;
+  size_t active_edit_node;
   int dom_dirty;
   int canvas_dirty;
+  int media_dirty;
+  char pending_scripts[J2_PENDING_SCRIPTS_MAX][CAPY_URL_MAX_LEN + 1u];
+  size_t pending_script_nodes[J2_PENDING_SCRIPTS_MAX];
+  size_t pending_script_head;
+  size_t pending_script_tail;
+  struct j2_mse_slot mse_slots[J2_MSE_MAX_SLOTS];
   uint64_t now_ms;
   uint32_t prng;
   uint32_t vp_w, vp_h;
@@ -343,9 +406,19 @@ int j2_dispatch_key(struct j2_vm *vm, const char *type, const char *key,
 int j2_dispatch_mouse(struct j2_vm *vm, const char *type, int x, int y,
                       int button, size_t target_node);
 int j2_dispatch_simple(struct j2_vm *vm, const char *type, size_t target_node);
+int j2_dispatch_event_obj(struct j2_vm *vm, const char *type,
+                          size_t target_node, struct j2_obj *ev);
 const struct capy_js_canvas *j2_get_canvas(const struct j2_vm *vm,
                                            size_t dom_node);
 int j2_take_redirect(struct j2_vm *vm, char *out_url, size_t out_cap);
+int j2_take_pending_script(struct j2_vm *vm, char *out_url, size_t out_cap,
+                           size_t *out_node);
+int j2_take_media_dirty(struct j2_vm *vm);
+const struct j2_mse_slot *j2_get_mse_slot(const struct j2_vm *vm,
+                                          const char *blob_url);
+void j2_queue_pending_script(struct j2_vm *vm, const char *url, size_t ulen,
+                             size_t dom_node);
+void j2_notify_mutation(struct j2_vm *vm, size_t target_node);
 void j2_drain_microtasks(struct j2_vm *vm);
 void j2_gc(struct j2_vm *vm);
 
@@ -481,9 +554,19 @@ struct j2_val j2_stdlib_call_map(struct j2_vm *vm, struct j2_map *mp,
 struct j2_val j2_stdlib_call_promise(struct j2_vm *vm, struct j2_promise *p,
                                      const char *m, size_t mlen,
                                      const struct j2_val *args, size_t argc);
+struct j2_val j2_stdlib_call_typed(struct j2_vm *vm, struct j2_typed *t,
+                                   const char *m, size_t mlen,
+                                   const struct j2_val *args, size_t argc);
+void j2_stdlib_register_extra(struct j2_vm *vm, struct j2_obj *obj_ns,
+                              struct j2_obj *prom_ns);
+struct j2_val j2_stdlib_call_extra_nat(struct j2_vm *vm, uint16_t id,
+                                       uint16_t aux, const struct j2_val *args,
+                                       size_t argc);
+void j2_mtask_push(struct j2_vm *vm, struct j2_val fn, struct j2_val arg);
 
-/* ---- DOM & Web APIs (capy_js2_dom.c) ------------------------------------ */
+/* ---- DOM & Web APIs (capy_js2_dom.c / capy_js2_webapi.c) ---------------- */
 void j2_dom_init_globals(struct j2_vm *vm);
+void j2_webapi_init_globals(struct j2_vm *vm);
 struct j2_val j2_dom_wrap_elem(struct j2_vm *vm, size_t dom_node);
 struct j2_val j2_dom_get_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
                               size_t klen);
@@ -492,6 +575,16 @@ void j2_dom_set_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
 struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
                                  const char *m, size_t mlen,
                                  const struct j2_val *args, size_t argc);
+struct j2_val j2_webapi_get_prop(struct j2_vm *vm, struct j2_obj *o,
+                                 const char *k, size_t klen);
+int j2_webapi_set_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
+                       size_t klen, struct j2_val val);
+struct j2_val j2_webapi_call_method(struct j2_vm *vm, struct j2_obj *o,
+                                    const char *m, size_t mlen,
+                                    const struct j2_val *args, size_t argc);
+struct j2_val j2_webapi_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
+                                 size_t node, const struct j2_val *args,
+                                 size_t argc);
 struct j2_val j2_dom_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
                               size_t node, const struct j2_val *args,
                               size_t argc);
@@ -505,24 +598,34 @@ enum j2_nat_id {
   J2N_JSON_PARSE, J2N_JSON_STRINGIFY,
   J2N_OBJ_KEYS, J2N_OBJ_VALUES, J2N_OBJ_ENTRIES, J2N_OBJ_ASSIGN,
   J2N_OBJ_CREATE, J2N_OBJ_FREEZE, J2N_OBJ_HAS_OWN, J2N_OBJ_FROM_ENTRIES,
-  J2N_OBJ_DEF_PROP,
+  J2N_OBJ_DEF_PROP, J2N_OBJ_GET_OWN_NAMES, J2N_OBJ_GET_PROTO, J2N_OBJ_IS,
   J2N_ARR_IS_ARRAY, J2N_ARR_FROM,
   J2N_STR_FROM_CHAR,
   J2N_MATH_FN, J2N_DATE_NOW, J2N_DATE_CTOR,
   J2N_PROMISE_CTOR, J2N_PROMISE_RESOLVE, J2N_PROMISE_REJECT,
-  J2N_PROMISE_ALL, J2N_PROMISE_RACE, J2N_PROMISE_RESOLVE_CB, J2N_PROMISE_REJECT_CB,
+  J2N_PROMISE_ALL, J2N_PROMISE_RACE, J2N_PROMISE_ALL_SETTLED,
+  J2N_QUEUE_MICROTASK, J2N_SYMBOL_CTOR, J2N_WEAKMAP_CTOR, J2N_WEAKSET_CTOR,
+  J2N_ARRAYBUF_CTOR, J2N_DATAVIEW_CTOR, J2N_TEXTENC_CTOR, J2N_TEXTDEC_CTOR,
+  J2N_PROMISE_RESOLVE_CB, J2N_PROMISE_REJECT_CB,
   J2N_ERROR_CTOR, J2N_MAP_CTOR, J2N_SET_CTOR, J2N_REGEXP_CTOR,
-  J2N_TYPED_CTOR, J2N_URL_CTOR,
-  J2N_FETCH, J2N_XHR_CTOR,
+  J2N_TYPED_CTOR,
+  J2N_FETCH, J2N_XHR_CTOR, J2N_URL_CTOR,
   J2N_SET_TIMEOUT, J2N_CLEAR_TIMEOUT, J2N_SET_INTERVAL, J2N_CLEAR_INTERVAL,
   J2N_RAF, J2N_CANCEL_RAF,
-  J2N_RESP_TEXT, J2N_RESP_JSON,
+  J2N_RESP_TEXT, J2N_RESP_JSON, J2N_RESP_ARRAYBUF,
   J2N_EV_PREVENT, J2N_EV_STOP,
   J2N_CONSOLE_LOG,
   J2N_HIST_PUSH, J2N_HIST_REPLACE, J2N_HIST_BACK, J2N_HIST_FWD,
   J2N_FN_CALL, J2N_FN_APPLY, J2N_FN_BIND,
   J2N_DOM_GET_CONTEXT, J2N_DOM_ADD_LISTENER, J2N_DOM_QS, J2N_DOM_QSA,
-  J2N_DOM_GET_BY_ID
+  J2N_DOM_GET_BY_ID,
+  J2N_EVENT_CTOR, J2N_CUSTOM_EVENT_CTOR, J2N_EVENT_TARGET_CTOR,
+  J2N_HEADERS_CTOR, J2N_USP_CTOR, J2N_DOM_PARSER_CTOR,
+  J2N_MUT_OBS_CTOR, J2N_RESIZE_OBS_CTOR, J2N_INTER_OBS_CTOR,
+  J2N_MEDIA_SOURCE_CTOR, J2N_MS_IS_SUPPORTED,
+  J2N_URL_CREATE_OBJ, J2N_URL_REVOKE_OBJ,
+  J2N_GET_COMPUTED_STYLE, J2N_GET_SELECTION, J2N_CREATE_RANGE,
+  J2N_DOM_EXEC_CMD, J2N_CLIP_READ, J2N_CLIP_WRITE
 };
 
 #endif /* CAPY_JS2_H */

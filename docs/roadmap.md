@@ -1,12 +1,8 @@
-# CapyBrowser — Roadmap (curto, médio e longo prazo)
+# CapyBrowser — Roadmap (curto, médio e longo prazo rumo ao CapyOS 1.0)
 
-**Status:** proposta de planejamento de produto/engenharia. Subordinada
-aos documentos de contrato; não altera ABI nem limites até ser refletida
-em `compatibility.md` e na matriz cross-repo do CapyOS.
-**Versão atual:** `0.8.0` (core textual publicado desde `v0.6.0`; pipeline
-gráfico estático com `<video>`/`<source>`, `data:image/`, CSS `background` e
-CapyJS DOM/mídia sandboxed com `capy-js-dom-bridge v1` para a Etapa 12).
-**Pin CapyOS:** `0.10.0-alpha.2+20260904` (ver [`compatibility.md`](compatibility.md)).
+**Status:** planejamento de produto/engenharia alinhado à Etapa 16B (Navegador Web Autônomo 1.0). Subordinado aos documentos de contrato (`compatibility.md` e matriz cross-repo do CapyOS).
+**Versão atual:** `0.8.0` (core textual publicado desde `v0.6.0`; pipeline gráfico com `<video>`/`<source>`, `data:image/`, CSS `background` e `CapyJS` DOM/mídia sandboxed com `capy-js-dom-bridge v1`; trilha ativa `v2+` / `1.0` com HTML5, CSS3 Flexbox/Grid, `CapyJS 2.0` ES6+, streaming A/V e edição produtiva).
+**Pin CapyOS:** `0.16.0+20261213` (ver [`compatibility.md`](compatibility.md)).
 **Política de gate:** `make validate` e `make release-check` são offline e
 rodam localmente/na CI. A verificação de tag, GitHub Release, assets e índice é
 separada e explícita via `make release-check-remote MODULES_INDEX_URL=...`.
@@ -28,28 +24,19 @@ separada e explícita via `make release-check-remote MODULES_INDEX_URL=...`.
 
 Estes pontos não são negociáveis em nenhuma fase e limitam o que é possível:
 
-1. **Desacoplamento total do CapyOS.** Nada em `src/` inclui headers do
+1. **Desacoplamento total do CapyOS e zero dependência externa até 1.0.** Nada em `src/` inclui headers do
    kernel/runtime do CapyOS, nem chama DNS/TCP/HTTP/TLS, filesystem, cache,
    cookies, sandbox, compositor, input ou fontes diretamente. Tudo isso é
-   consumido por **callbacks de host adapter injetados**.
-2. **CapyBrowser não possui:** rede/TLS, política de certificado, cache,
-   cookies, sandbox, janela/input/render/fontes, codecs de imagem
-   (`capy-codec-image` é do CapyCodecs), ciclo de vida do app e launcher.
-3. **JavaScript bloqueado até a Etapa 12.** Etapas 6-7 nunca executam script.
-4. **ABI `capy-browser-core` evolui de forma aditiva** dentro de uma major:
-   novos campos, novos códigos de erro, novos tipos de nó de display-list,
-   novos warnings — nunca remoção ou reuso de semântica existente.
+   consumido por **callbacks de host adapter injetados** (`host_adapter.h`). Zero acoplamento em runtime com Linux, macOS ou Windows (`CapyLX`/Wayland/Mesa/Win32); `/home/henrique/src/firefox-ref` serve apenas como referência técnica externa e oráculo de testes.
+2. **Separação estrita OS vs. Padrões Web Genéricos:** `CapyBrowser` não possui rede/TLS, política de certificado, cache, cookies, sandbox de processo, janela/input/clipboard/IME/fontes, codecs de mídia (`CapyCodecs`), nem **qualquer lógica específica de site** (zero UAs móveis proprietários, zero unwrappers/sintetizadores por domínio, zero bypass de CAPTCHA).
+3. **Sem tetos monolíticos de tamanho:** o runtime em produção roda a partir do `CapyFS v3` cifrado (`/system/bin/capybrowser.elf`, `/system/share/fonts/noto_sans.bin`) com arenas `capy_mmap` sob demanda e `release_gate.py` `MAX_PACKAGE_BYTES = 256 MiB`, mantendo arquivos `.c` individuais estritamente `<= 900` linhas.
+4. **ABI `capy-browser-core` e `capy-js-dom-bridge` evoluem de forma aditiva** dentro de uma major:
+   novos campos, callbacks, nós de display-list e APIs Web — preservando o modo texto (`CapyBrowse Text`) como fallback diagnóstico.
 5. **Fail-closed + determinístico.** Mesmo `(bytes de entrada, base URL,
    limites declarados)` → mesma saída, mesma sequência de warnings, mesmo
    veredito aceitar/rejeitar. Entrada malformada gera erro/warning
    determinístico, nunca crash do host.
-6. **HTTPS-first.** Sem auto-degradar para HTTP; sem auto-seguir redirect
-   não-HTTPS; sem carregar recursos externos automaticamente no modo texto.
-7. **Parser tolerante mas determinístico.** Recupera de HTML malformado sem
-   abortar, e a recuperação é reproduzível byte a byte.
-8. **Gating por Etapa.** As Etapas 6-7 estão ativas no CapyOS pinado. Novas
-   superfícies continuam chegando primeiro como código host-testável e só são
-   promovidas por adaptador versionado e gate externo.
+6. **HTTPS-first e segurança por origem:** sem auto-degradar para HTTP, sem auto-seguir redirect perigoso, com isolamento por origem em containers `capy-container-v1` (Etapa 14/16B).
 
 ---
 
@@ -87,11 +74,11 @@ fica atrás da Etapa 12 (JS).
 | **M2** | Subset de CSS + cascade | `0.3.x` | 7 (prep) | Estilo básico determinístico |
 | **M3** | Layout estático + display-list | `0.5.0` | 7 (alvo) | Página gráfica estática com texto+imagem+links |
 | **M4** | Forms + **download** + base de **modo anônimo** | `0.5.0` | 7 | Navegar, enviar forms simples, baixar arquivos |
-| **—** | Estabilização da ABI v1 | `1.0.0` | 7 integrada | `capy-browser-core` v1 estável + gates externos |
-| **L1** | Performance, streaming, mais CSS | `1.x` | pós-7 | Páginas estáticas maiores e mais rápidas |
-| **L2** | Engine **JavaScript** sandboxed | `2.0.0` | 12 | Sites dinâmicos (subset), bump major de contrato |
-| **L3** | DOM dinâmico, reflow, fetch via JS | `2.x` | 12+ | Aproximação de "sites modernos" |
-| **L4** | Anonimato avançado, mídia, compat | `2.x`–`3.x` | 12+ | Privacidade de transporte, mais formatos |
+| **—** | Estabilização da ABI v1 (`CapyBrowse Text` + estático) | `0.6.8` | 6–7 (entregue) | `capy-browser-core` v1 + gates externos |
+| **L1** | CSS avançado, mídia `<video>` e `CapyJS` v1 | `0.8.0` | 12 / 12B (entregue) | `CAPY_DL_VIDEO`, `data:image/`, `CapyJS` sandboxed (`capy-js-dom-bridge v1`) |
+| **L2** | HTML5 tree builder + CSS3 Flexbox/Grid/Vars/Fontes + `CAPY_DL_PX` | `0.9.x` | 16B (M4) | Fidelidade visual moderna comparável ao oráculo Firefox (`/home/henrique/src/firefox-ref`) |
+| **L3** | `CapyJS 2.0` (ES6+/TS-compat), Observers, `fetch()`, `contentEditable`, Canvas 2D | `0.9.x–1.0.0` | 16B (M5) | SPAs dinâmicos, formulários modernos, OAuth/CORS e edição rica estilo Office online |
+| **L4** | Integração `capybrowser.elf` em disco, streaming fMP4/WebM & paridade 1.0 | `1.0.0` | 16B–17 (M6–M7) | Navegador produtivo 100% autônomo em containers `capy-container-v1` (zero libs externas) |
 
 > Regra de versão: ABI aditiva dentro da major. A introdução de JS (L2) é o
 > candidato natural a **bump major** porque altera as garantias de
@@ -399,37 +386,27 @@ CapyBrowser cobre **só a camada de aplicação**; anonimato de **transporte**
 
 ---
 
-## 7. LONGO PRAZO — rumo a "sites modernos"
+## 7. RUMO AO NAVEGADOR AUTÔNOMO 1.0 (`Etapa 16B–17`)
 
-Bloco aspiracional e dependente da Etapa 12. Honestidade: paridade total com
-a web moderna é um esforço de anos; o alvo realista é um **subset crescente**.
+As fases **L2–L4** fecham o navegador web produtivo para uso diário até o **CapyOS 1.0**, mantendo `src/` 100% portátil e `<= 900` LOC por arquivo `.c`:
 
-### Fase L1 — Performance, streaming e mais CSS (`1.x`, pós-Etapa 7)
+### Fase L2 — Padrões Web HTML5, CSS3 & `CAPY_DL_PX` (M4)
 
-- Parse/layout incremental e streaming render (página grande sem estourar tempo).
-- Ampliar o subset de CSS (mais seletores, posicionamento, talvez fl/grid simples).
-- Otimizações de memória dentro dos limites declarados.
-- **Critério:** páginas estáticas maiores dentro de orçamento; subset de CSS expandido e documentado; sem regressão de determinismo.
+- **HTML5 Tree Builder (`src/html/`):** inserção implícita (`html`/`head`/`body`/`tbody`), recuperação de formatação, suporte a `<svg>`, `<canvas>`, `<video>`, `<audio>`, `<iframe>`, `<textarea>`, `<select>` e `[contenteditable]`, decodificação UTF-8 e alocação via arena do host.
+- **CSS3 Cascade & Layout (`src/css/`, `src/layout/`):** split modular (`css_selectors.c`, `css_values.c`, `layout_flex.c`, `layout_grid.c`, `layout_inline.c`), combinadores (` `, `>`, `+`, `~`), pseudo-classes, `@media`, `@font-face`, `var(--x, fallback)`, `calc()`/`min()`/`max()`/`clamp()`, unidades `rem`/`em`/`%`/`vw`/`vh`/`px`, inline formatting context, Flexbox, Grid, `table`, `position: relative/absolute/fixed/sticky`, `z-index`, `overflow`, `transform`, `box-shadow`, gradientes, `opacity` e `border-radius`.
+- **Display List (`src/displaylist/`):** suporte aditivo em `CAPY_DL_PX` para clip/scroll containers, ordenação `z-index`, SVG, estilos de texto/peso/itálico/monospace, dicas de cursor e destaques de seleção/edição.
 
-### Fase L2 — Engine JavaScript sandboxed (`2.0.0`, Etapa 12)
+### Fase L3 — `CapyJS 2.0` (ES6+/TS-compat), Web APIs & Edição Produtiva (M5)
 
-- Engine JS isolada, com orçamento de tempo/memória e sem acesso a host fora dos callbacks.
-- DOM mutável + APIs mínimas; sem rede fora do adapter.
-- **Bump major de contrato** + plano de migração Etapa-gated + auditoria cross-repo.
-- **Critério:** subset de JS determinístico-onde-possível, sandbox auditado, gates externos da Etapa 12.
+- **ES6+/TS-compat Core (`src/js/`):** split modular (`<= 900` LOC por `.c`), closures, `class`/`extends`/`super`, `Symbol`/iteradores/`for..of`, geradores, `Proxy`/`Reflect`, `WeakMap`/`WeakSet`, `ArrayBuffer`/`TypedArray`/`DataView`, `TextEncoder`/`TextDecoder`, `URL`/`URLSearchParams`, `Promise`/`async`/`await` e módulos UMD/CommonJS.
+- **DOM, Observers & Edição Rica:** propagação `Event` capture/target/bubble, `MutationObserver`/`ResizeObserver`/`IntersectionObserver`, `getBoundingClientRect()`, `getComputedStyle()`, `innerHTML`/`outerHTML`/`insertAdjacentHTML`, `Range`/`Selection` + `contentEditable`, `navigator.clipboard`, `fetch()`/`AbortController`/CORS, `FormData`, `XMLHttpRequest`, `WebSocket` hook, `requestAnimationFrame` e `CanvasRenderingContext2D` completo.
+- **Segurança:** isolamento por origem, guardas anti-prototype-pollution e budgets cooperativos compatíveis com `Tier 1` anti-freeze.
 
-### Fase L3 — DOM dinâmico, reflow e fetch via JS (`2.x`)
+### Fase L4 — Streaming de Mídia, Auth/Cookies/CORS & Entrega em Disco `1.0` (M6–M7)
 
-- Reflow/repaint dirigidos por mutação; `fetch`/`XHR` roteados pelo adapter de rede.
-- Eventos básicos de input ligados ao plumbing do CapyOS.
-- **Critério:** sites dinâmicos comuns (subset) renderizam de forma estável e sandboxed.
-
-### Fase L4 — Anonimato avançado, mídia e compatibilidade (`2.x`–`3.x`)
-
-- Integração com transporte anônimo do CapyOS (proxy/onion), resistência a fingerprint mais forte.
-- Mais formatos de mídia via CapyCodecs (incl. vídeo/áudio quando as Etapas de codec abrirem).
-- Trabalho contínuo de compatibilidade com sites reais.
-- **Critério:** modo anônimo de transporte ponta-a-ponta; matriz de compatibilidade de sites medida e crescente.
+- Integração completa com `CapyCodecs` (`fMP4`/`WebM`, `H.264/VP8/VP9/AAC/Opus/Vorbis` em streaming por `Range`) e ring-buffer PCM contínuo do `CapyOS` (sem limite de `2 MiB` / `11 s`).
+- Sessões persistentes RFC 6265 cifradas no `CapyFS v3`, CORS, BearSSL TLS e fluxos OAuth2/login sem bypass de CAPTCHA.
+- Execução como `/system/bin/capybrowser.elf` em disco com `/system/share/fonts/noto_sans.bin`, `capy_mmap` sob demanda e containers `capy-container-v1` por aba/origem, validado em VM (`>= 2048 MiB` RAM) e VMware contra o oráculo Firefox (`/home/henrique/src/firefox-ref`).
 
 ---
 

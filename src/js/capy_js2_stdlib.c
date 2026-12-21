@@ -8,8 +8,7 @@
 
 /* ---- Microtask Queue & Promise ------------------------------------------ */
 
-static void j2_mtask_push(struct j2_vm *vm, struct j2_val fn,
-                          struct j2_val arg) {
+void j2_mtask_push(struct j2_vm *vm, struct j2_val fn, struct j2_val arg) {
   size_t next = (vm->mtask_tail + 1u) & 127u;
   if (next == vm->mtask_head) return;
   vm->mtasks[vm->mtask_tail].fn = fn;
@@ -462,7 +461,9 @@ void j2_stdlib_register_globals(struct j2_vm *vm) {
   j2_env_def(vm, vm->global_env, "RegExp", 6u, j2_v_nat(J2N_REGEXP_CTOR, 0u, 0u), 0);
   j2_env_def(vm, vm->global_env, "Uint8Array", 10u, j2_v_nat(J2N_TYPED_CTOR, 1u, 0u), 0);
   j2_env_def(vm, vm->global_env, "Int32Array", 10u, j2_v_nat(J2N_TYPED_CTOR, 4u, 0u), 0);
+  j2_env_def(vm, vm->global_env, "Float32Array", 12u, j2_v_nat(J2N_TYPED_CTOR, 5u, 0u), 0);
   j2_env_def(vm, vm->global_env, "Float64Array", 12u, j2_v_nat(J2N_TYPED_CTOR, 8u, 0u), 0);
+  j2_stdlib_register_extra(vm, obj_ns, prom_ns);
 }
 
 struct j2_val j2_stdlib_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
@@ -694,361 +695,38 @@ struct j2_val j2_stdlib_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
     return pv;
   }
   case J2N_TYPED_CTOR: {
-    size_t n = argc ? (size_t)j2_to_num(args[0]) : 0u;
-    struct j2_typed *t = j2_typed_new(vm, (int)(aux ? aux : 1u), n);
-    struct j2_val v; v.kind = J2_TYPED; v.u.ptr = &t->hdr; return v;
-  }
-  default: return j2_v_undef();
-  }
-}
-
-struct j2_val j2_stdlib_call_arr(struct j2_vm *vm, struct j2_arr *a,
-                                 const char *m, size_t mlen,
-                                 const struct j2_val *args, size_t argc) {
-  if (j2_mem_eq_ci(m, mlen, "push")) {
-    size_t i; for (i = 0u; i < argc; ++i) j2_arr_push(vm, a, args[i]);
-    return j2_v_num((double)a->len);
-  }
-  if (j2_mem_eq_ci(m, mlen, "pop")) {
-    if (a->len == 0u) return j2_v_undef();
-    return a->items[--a->len];
-  }
-  if (j2_mem_eq_ci(m, mlen, "shift")) {
-    struct j2_val r;
-    if (a->len == 0u) return j2_v_undef();
-    r = a->items[0];
-    if (a->len > 1u) memmove(a->items, a->items + 1u, (a->len - 1u) * sizeof(*a->items));
-    a->len--;
-    return r;
-  }
-  if (j2_mem_eq_ci(m, mlen, "join")) {
-    struct j2_str *sep = argc ? j2_to_str(vm, args[0]) : j2_str_c(vm, ",");
-    struct j2_str *out = j2_str_c(vm, "");
-    size_t i;
-    for (i = 0u; i < a->len; ++i) {
-      if (i > 0u) out = j2_str_cat(vm, out, sep);
-      out = j2_str_cat(vm, out, j2_to_str(vm, a->items[i]));
+    size_t n = 0u;
+    struct j2_typed *t;
+    struct j2_val v;
+    int ek = (int)(aux ? aux : 1u);
+    if (argc && args[0].kind == J2_NUM) n = (size_t)j2_to_num(args[0]);
+    else if (argc && args[0].kind == J2_ARR) n = ((struct j2_arr *)args[0].u.ptr)->len;
+    else if (argc && args[0].kind == J2_OBJ && ((struct j2_obj *)args[0].u.ptr)->backing) {
+      struct j2_typed *b = ((struct j2_obj *)args[0].u.ptr)->backing;
+      size_t stride = ek == 5 ? 4u : (size_t)ek;
+      n = b->len / stride;
     }
-    return j2_v_str(out);
-  }
-  if (j2_mem_eq_ci(m, mlen, "indexof")) {
-    size_t i;
-    for (i = 0u; i < a->len; ++i)
-      if (argc && j2_strict_eq(a->items[i], args[0])) return j2_v_num((double)i);
-    return j2_v_num(-1.0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "includes")) {
-    size_t i;
-    for (i = 0u; i < a->len; ++i)
-      if (argc && j2_strict_eq(a->items[i], args[0])) return j2_v_bool(1);
-    return j2_v_bool(0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "slice")) {
-    int64_t s = argc ? (int64_t)j2_to_num(args[0]) : 0;
-    int64_t e = (argc >= 2u) ? (int64_t)j2_to_num(args[1]) : (int64_t)a->len;
-    struct j2_arr *r = j2_arr_new(vm, 8u);
-    if (s < 0) s = (int64_t)a->len + s;
-    if (s < 0) s = 0;
-    if (e < 0) e = (int64_t)a->len + e;
-    if (e > (int64_t)a->len) e = (int64_t)a->len;
-    while (s < e) { j2_arr_push(vm, r, a->items[s]); s++; }
-    return j2_v_arr(r);
-  }
-  if (j2_mem_eq_ci(m, mlen, "foreach") && argc) {
-    size_t i;
-    for (i = 0u; i < a->len; ++i) {
-      struct j2_val ca[2] = {a->items[i], j2_v_num((double)i)};
-      (void)j2_call(vm, args[0], j2_v_undef(), ca, 2u);
-      if (vm->flow == 4) break;
-    }
-    return j2_v_undef();
-  }
-  if (j2_mem_eq_ci(m, mlen, "map") && argc) {
-    struct j2_arr *r = j2_arr_new(vm, a->len + 1u);
-    size_t i;
-    for (i = 0u; i < a->len; ++i) {
-      struct j2_val ca[2] = {a->items[i], j2_v_num((double)i)};
-      j2_arr_push(vm, r, j2_call(vm, args[0], j2_v_undef(), ca, 2u));
-      if (vm->flow == 4) break;
-    }
-    return j2_v_arr(r);
-  }
-  if (j2_mem_eq_ci(m, mlen, "filter") && argc) {
-    struct j2_arr *r = j2_arr_new(vm, 8u);
-    size_t i;
-    for (i = 0u; i < a->len; ++i) {
-      struct j2_val ca[2] = {a->items[i], j2_v_num((double)i)};
-      if (j2_to_bool(j2_call(vm, args[0], j2_v_undef(), ca, 2u)))
-        j2_arr_push(vm, r, a->items[i]);
-      if (vm->flow == 4) break;
-    }
-    return j2_v_arr(r);
-  }
-  if (j2_mem_eq_ci(m, mlen, "reduce") && argc) {
-    struct j2_val acc = (argc >= 2u) ? args[1] : (a->len ? a->items[0] : j2_v_undef());
-    size_t i = (argc >= 2u) ? 0u : 1u;
-    for (; i < a->len; ++i) {
-      struct j2_val ca[3] = {acc, a->items[i], j2_v_num((double)i)};
-      acc = j2_call(vm, args[0], j2_v_undef(), ca, 3u);
-      if (vm->flow == 4) break;
-    }
-    return acc;
-  }
-  if (j2_mem_eq_ci(m, mlen, "find") && argc) {
-    size_t i;
-    for (i = 0u; i < a->len; ++i) {
-      struct j2_val ca[2] = {a->items[i], j2_v_num((double)i)};
-      if (j2_to_bool(j2_call(vm, args[0], j2_v_undef(), ca, 2u))) return a->items[i];
-    }
-    return j2_v_undef();
-  }
-  if (j2_mem_eq_ci(m, mlen, "some") && argc) {
-    size_t i;
-    for (i = 0u; i < a->len; ++i)
-      if (j2_to_bool(j2_call(vm, args[0], j2_v_undef(), &a->items[i], 1u))) return j2_v_bool(1);
-    return j2_v_bool(0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "every") && argc) {
-    size_t i;
-    for (i = 0u; i < a->len; ++i)
-      if (!j2_to_bool(j2_call(vm, args[0], j2_v_undef(), &a->items[i], 1u))) return j2_v_bool(0);
-    return j2_v_bool(1);
-  }
-  if (j2_mem_eq_ci(m, mlen, "concat")) {
-    struct j2_arr *r = j2_arr_new(vm, a->len + 8u);
-    size_t i, k;
-    for (i = 0u; i < a->len; ++i) j2_arr_push(vm, r, a->items[i]);
-    for (k = 0u; k < argc; ++k) {
-      if (args[k].kind == J2_ARR) {
-        struct j2_arr *b = (struct j2_arr *)args[k].u.ptr;
-        for (i = 0u; i < b->len; ++i) j2_arr_push(vm, r, b->items[i]);
-      } else j2_arr_push(vm, r, args[k]);
-    }
-    return j2_v_arr(r);
-  }
-  if (j2_mem_eq_ci(m, mlen, "reverse")) {
-    size_t i;
-    for (i = 0u; i < a->len / 2u; ++i) {
-      struct j2_val t = a->items[i];
-      a->items[i] = a->items[a->len - 1u - i];
-      a->items[a->len - 1u - i] = t;
-    }
-    return j2_v_arr(a);
-  }
-  return j2_v_undef();
-}
-
-struct j2_val j2_stdlib_call_str(struct j2_vm *vm, struct j2_str *s,
-                                 const char *m, size_t mlen,
-                                 const struct j2_val *args, size_t argc) {
-  if (j2_mem_eq_ci(m, mlen, "touppercase") || j2_mem_eq_ci(m, mlen, "tolowercase")) {
-    int up = j2_mem_eq_ci(m, mlen, "touppercase");
-    struct j2_str *r = j2_str_new(vm, s->data, s->len);
-    size_t i;
-    for (i = 0u; i < r->len; ++i) {
-      if (up && r->data[i] >= 'a' && r->data[i] <= 'z') r->data[i] -= 32;
-      else if (!up && r->data[i] >= 'A' && r->data[i] <= 'Z') r->data[i] += 32;
-    }
-    return j2_v_str(r);
-  }
-  if (j2_mem_eq_ci(m, mlen, "trim")) {
-    size_t st = 0u, en = s->len;
-    while (st < en && (s->data[st] == ' ' || s->data[st] == '\t' || s->data[st] == '\n' || s->data[st] == '\r')) st++;
-    while (en > st && (s->data[en - 1u] == ' ' || s->data[en - 1u] == '\t' || s->data[en - 1u] == '\n' || s->data[en - 1u] == '\r')) en--;
-    return j2_v_str(j2_str_new(vm, s->data + st, en - st));
-  }
-  if (j2_mem_eq_ci(m, mlen, "slice") || j2_mem_eq_ci(m, mlen, "substring")) {
-    int64_t a = argc ? (int64_t)j2_to_num(args[0]) : 0;
-    int64_t b = argc >= 2u ? (int64_t)j2_to_num(args[1]) : (int64_t)s->len;
-    if (a < 0) a = (int64_t)s->len + a;
-    if (a < 0) a = 0;
-    if (b < 0) b = (int64_t)s->len + b;
-    if (b > (int64_t)s->len) b = (int64_t)s->len;
-    if (b < a) b = a;
-    return j2_v_str(j2_str_new(vm, s->data + a, (size_t)(b - a)));
-  }
-  if (j2_mem_eq_ci(m, mlen, "indexof") && argc) {
-    struct j2_str *n = j2_to_str(vm, args[0]);
-    const char *hit = j2_find_sub(s->data, s->len, n->data, n->len);
-    return j2_v_num(hit ? (double)(hit - s->data) : -1.0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "includes") && argc) {
-    struct j2_str *n = j2_to_str(vm, args[0]);
-    return j2_v_bool(j2_find_sub(s->data, s->len, n->data, n->len) != NULL);
-  }
-  if (j2_mem_eq_ci(m, mlen, "startswith") && argc) {
-    struct j2_str *n = j2_to_str(vm, args[0]);
-    return j2_v_bool(s->len >= n->len && memcmp(s->data, n->data, n->len) == 0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "endswith") && argc) {
-    struct j2_str *n = j2_to_str(vm, args[0]);
-    return j2_v_bool(s->len >= n->len && memcmp(s->data + s->len - n->len, n->data, n->len) == 0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "charat")) {
-    size_t i = argc ? (size_t)j2_to_num(args[0]) : 0u;
-    if (i >= s->len) return j2_v_str(j2_str_c(vm, ""));
-    return j2_v_str(j2_str_new(vm, &s->data[i], 1u));
-  }
-  if (j2_mem_eq_ci(m, mlen, "charcodeat")) {
-    size_t i = argc ? (size_t)j2_to_num(args[0]) : 0u;
-    if (i >= s->len) return j2_v_num(0.0 / 0.0);
-    return j2_v_num((double)(uint8_t)s->data[i]);
-  }
-  if (j2_mem_eq_ci(m, mlen, "split") && argc) {
-    struct j2_arr *r = j2_arr_new(vm, 8u);
-    struct j2_str *sep = j2_to_str(vm, args[0]);
-    size_t pos = 0u;
-    if (sep->len == 0u) {
-      for (pos = 0u; pos < s->len; ++pos) j2_arr_push(vm, r, j2_v_str(j2_str_new(vm, &s->data[pos], 1u)));
-      return j2_v_arr(r);
-    }
-    while (pos <= s->len) {
-      const char *hit = j2_find_sub(s->data + pos, s->len - pos, sep->data, sep->len);
-      if (!hit) { j2_arr_push(vm, r, j2_v_str(j2_str_new(vm, s->data + pos, s->len - pos))); break; }
-      j2_arr_push(vm, r, j2_v_str(j2_str_new(vm, s->data + pos, (size_t)(hit - (s->data + pos)))));
-      pos = (size_t)(hit - s->data) + sep->len;
-    }
-    return j2_v_arr(r);
-  }
-  if (j2_mem_eq_ci(m, mlen, "replace") && argc >= 2u) {
-    struct j2_str *rep = j2_to_str(vm, args[1]);
-    if (args[0].kind == J2_REGEX) {
-      size_t ms = 0u, me = 0u;
-      if (j2_re_match((struct j2_regex *)args[0].u.ptr, s->data, s->len, 0u, &ms, &me, NULL, NULL, NULL)) {
-        struct j2_str *out = j2_str_new(vm, s->data, ms);
-        out = j2_str_cat(vm, out, rep);
-        out = j2_str_cat(vm, out, j2_str_new(vm, s->data + me, s->len - me));
-        return j2_v_str(out);
+    t = j2_typed_new(vm, ek, n);
+    if (argc && args[0].kind == J2_ARR && t && t->bytes) {
+      struct j2_arr *a = (struct j2_arr *)args[0].u.ptr;
+      size_t i;
+      for (i = 0u; i < a->len && i < n; ++i) {
+        double dv = j2_to_num(a->items[i]);
+        if (ek == 1) t->bytes[i] = (uint8_t)dv;
+        else if (ek == 4) ((int32_t *)t->bytes)[i] = (int32_t)dv;
+        else if (ek == 5) ((float *)t->bytes)[i] = (float)dv;
+        else ((double *)t->bytes)[i] = dv;
       }
-      return j2_v_str(s);
-    } else {
-      struct j2_str *n = j2_to_str(vm, args[0]);
-      const char *hit = j2_find_sub(s->data, s->len, n->data, n->len);
-      if (!hit) return j2_v_str(s);
-      {
-        size_t off = (size_t)(hit - s->data);
-        struct j2_str *out = j2_str_new(vm, s->data, off);
-        out = j2_str_cat(vm, out, rep);
-        out = j2_str_cat(vm, out, j2_str_new(vm, s->data + off + n->len, s->len - off - n->len));
-        return j2_v_str(out);
-      }
+    } else if (argc && args[0].kind == J2_OBJ && ((struct j2_obj *)args[0].u.ptr)->backing && t && t->bytes) {
+      struct j2_typed *b = ((struct j2_obj *)args[0].u.ptr)->backing;
+      size_t stride = ek == 5 ? 4u : (size_t)ek;
+      if (b->bytes && n * stride <= b->len) memcpy(t->bytes, b->bytes, n * stride);
     }
+    memset(&v, 0, sizeof(v));
+    v.kind = J2_TYPED; v.u.ptr = &t->hdr; return v;
   }
-  if (j2_mem_eq_ci(m, mlen, "match") && argc && args[0].kind == J2_REGEX) {
-    size_t cs[10], ce[10];
-    int ncap = 0, i;
-    if (j2_re_match((struct j2_regex *)args[0].u.ptr, s->data, s->len, 0u, NULL, NULL, cs, ce, &ncap)) {
-      struct j2_arr *r = j2_arr_new(vm, 4u);
-      for (i = 0; i < ncap; ++i)
-        j2_arr_push(vm, r, j2_v_str(j2_str_new(vm, s->data + cs[i], ce[i] - cs[i])));
-      return j2_v_arr(r);
-    }
-    return j2_v_null();
+  default: return j2_stdlib_call_extra_nat(vm, id, aux, args, argc);
   }
-  return j2_v_undef();
 }
 
-struct j2_val j2_stdlib_call_re(struct j2_vm *vm, struct j2_regex *re,
-                                const char *m, size_t mlen,
-                                const struct j2_val *args, size_t argc) {
-  struct j2_str *s = argc ? j2_to_str(vm, args[0]) : j2_str_c(vm, "");
-  size_t ms = 0u, me = 0u, cs[10], ce[10];
-  int ncap = 0, i;
-  if (j2_mem_eq_ci(m, mlen, "test")) {
-    return j2_v_bool(j2_re_match(re, s->data, s->len, 0u, &ms, &me, NULL, NULL, NULL));
-  }
-  if (j2_mem_eq_ci(m, mlen, "exec")) {
-    if (j2_re_match(re, s->data, s->len, 0u, &ms, &me, cs, ce, &ncap)) {
-      struct j2_arr *r = j2_arr_new(vm, 4u);
-      for (i = 0; i < ncap; ++i)
-        j2_arr_push(vm, r, j2_v_str(j2_str_new(vm, s->data + cs[i], ce[i] - cs[i])));
-      return j2_v_arr(r);
-    }
-    return j2_v_null();
-  }
-  return j2_v_undef();
-}
-
-struct j2_val j2_stdlib_call_map(struct j2_vm *vm, struct j2_map *mp,
-                                 const char *m, size_t mlen,
-                                 const struct j2_val *args, size_t argc) {
-  size_t i;
-  (void)vm;
-  if (j2_mem_eq_ci(m, mlen, "set") || j2_mem_eq_ci(m, mlen, "add")) {
-    struct j2_val k = argc ? args[0] : j2_v_undef();
-    struct j2_val v = (mp->is_set || argc < 2u) ? j2_v_bool(1) : args[1];
-    for (i = 0u; i < mp->cap; ++i) {
-      if (mp->entries[i].used && j2_strict_eq(mp->entries[i].key, k)) {
-        mp->entries[i].val = v;
-        return j2_v_obj((struct j2_obj *)mp);
-      }
-    }
-    for (i = 0u; i < mp->cap; ++i) {
-      if (!mp->entries[i].used) {
-        mp->entries[i].used = 1u;
-        mp->entries[i].key = k;
-        mp->entries[i].val = v;
-        mp->count++;
-        break;
-      }
-    }
-    { struct j2_val r; r.kind = mp->is_set ? J2_SET : J2_MAP; r.u.ptr = &mp->hdr; return r; }
-  }
-  if (j2_mem_eq_ci(m, mlen, "get") && argc) {
-    for (i = 0u; i < mp->cap; ++i)
-      if (mp->entries[i].used && j2_strict_eq(mp->entries[i].key, args[0]))
-        return mp->entries[i].val;
-    return j2_v_undef();
-  }
-  if (j2_mem_eq_ci(m, mlen, "has") && argc) {
-    for (i = 0u; i < mp->cap; ++i)
-      if (mp->entries[i].used && j2_strict_eq(mp->entries[i].key, args[0]))
-        return j2_v_bool(1);
-    return j2_v_bool(0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "delete") && argc) {
-    for (i = 0u; i < mp->cap; ++i)
-      if (mp->entries[i].used && j2_strict_eq(mp->entries[i].key, args[0])) {
-        mp->entries[i].used = 0u; mp->count--; return j2_v_bool(1);
-      }
-    return j2_v_bool(0);
-  }
-  if (j2_mem_eq_ci(m, mlen, "clear")) {
-    for (i = 0u; i < mp->cap; ++i) mp->entries[i].used = 0u;
-    mp->count = 0u;
-    return j2_v_undef();
-  }
-  return j2_v_undef();
-}
-
-struct j2_val j2_stdlib_call_promise(struct j2_vm *vm, struct j2_promise *p,
-                                     const char *m, size_t mlen,
-                                     const struct j2_val *args, size_t argc) {
-  struct j2_val r;
-  struct j2_promise *np = NULL;
-  if (j2_mem_eq_ci(m, mlen, "then")) {
-    np = j2_promise_then(vm, p, argc ? args[0] : j2_v_undef(),
-                         argc >= 2u ? args[1] : j2_v_undef());
-  } else if (j2_mem_eq_ci(m, mlen, "catch")) {
-    np = j2_promise_then(vm, p, j2_v_undef(), argc ? args[0] : j2_v_undef());
-  } else if (j2_mem_eq_ci(m, mlen, "finally")) {
-    np = j2_promise_then(vm, p, argc ? args[0] : j2_v_undef(),
-                         argc ? args[0] : j2_v_undef());
-  }
-  if (!np) return j2_v_undef();
-  r.kind = J2_PROMISE;
-  r.u.ptr = &np->hdr;
-  return r;
-}
-
-struct j2_val j2_stdlib_call_obj(struct j2_vm *vm, struct j2_obj *o,
-                                 const char *m, size_t mlen,
-                                 const struct j2_val *args, size_t argc) {
-  if (o->is_date && j2_mem_eq_ci(m, mlen, "gettime")) return j2_v_num(o->date_ms);
-  if (j2_mem_eq_ci(m, mlen, "hasownproperty") && argc) {
-    struct j2_str *k = j2_to_str(vm, args[0]);
-    return j2_v_bool(j2_obj_get_raw(o, k->data, k->len, NULL, NULL));
-  }
-  if (j2_mem_eq_ci(m, mlen, "tostring")) return j2_v_str(j2_to_str(vm, j2_v_obj(o)));
-  return j2_v_undef();
-}
+/* Array/String/RegExp/Map/Promise/Object/TypedArray live in capy_js2_stdlib_extra.c. */

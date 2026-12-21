@@ -13,12 +13,14 @@
 
 #include "dom.h"
 
-#define CAPY_STYLE_MAX_RULES 1024u
-#define CAPY_STYLE_MAX_DECLS 4096u
-#define CAPY_STYLE_STRING_ARENA 131072u
-#define CAPY_STYLE_MAX_VARS 64u
+#define CAPY_STYLE_MAX_RULES 4096u
+#define CAPY_STYLE_MAX_DECLS 16384u
+#define CAPY_STYLE_STRING_ARENA 524288u
+#define CAPY_STYLE_MAX_VARS 256u
 #define CAPY_STYLE_MAX_GRID_COLS 12u
 #define CAPY_STYLE_MAX_SEL_PARTS 8u
+#define CAPY_STYLE_MAX_BG_URLS 64u
+#define CAPY_STYLE_BG_URL_MAX 512u
 
 enum capy_display_kind {
   CAPY_DISP_BLOCK = 0,
@@ -99,6 +101,7 @@ struct capy_style_computed {
   struct capy_len min_width;
   struct capy_len max_width;
   struct capy_len min_height;
+  struct capy_len max_height;
   struct capy_len top;
   struct capy_len right;
   struct capy_len bottom;
@@ -107,6 +110,7 @@ struct capy_style_computed {
   /* Flex */
   enum capy_flex_dir flex_dir;
   int flex_wrap;
+  int flex_reverse;
   enum capy_justify justify_content;
   enum capy_align align_items;
   enum capy_align align_self; /* -1 = inherit align_items */
@@ -120,10 +124,14 @@ struct capy_style_computed {
   /* Grid */
   uint32_t grid_cols;
   struct capy_len grid_col_def[CAPY_STYLE_MAX_GRID_COLS];
+  uint32_t grid_auto_min_px;
+  uint32_t grid_col_span;
 
   /* Paint & effects */
   uint32_t color;          /* ARGB */
   uint32_t bg_color;       /* ARGB (alpha 0 = transparent) */
+  uint16_t bg_image_idx;   /* 0 = none, else 1-based index into style_tree->bg_urls */
+  uint8_t bg_image_size;   /* 0 = stretch, 1 = cover, 2 = contain */
   int has_gradient;
   uint32_t grad_c0;
   uint32_t grad_c1;
@@ -147,6 +155,8 @@ struct capy_style_computed {
   enum capy_text_align text_align;
   int text_underline;
   int white_space_pre;
+  int white_space_nowrap;
+  int text_overflow_ellipsis;
   int list_style_none;
   int32_t z_index;
 };
@@ -181,11 +191,15 @@ struct capy_style_sheet {
   uint32_t viewport_w;
   uint32_t viewport_h;
   int prefers_dark;
+  size_t hover_node;
+  size_t focus_node;
 };
 
 struct capy_style_tree {
   struct capy_style_computed styles[CAPY_DOM_MAX_NODES];
   size_t node_count;
+  char bg_urls[CAPY_STYLE_MAX_BG_URLS][CAPY_STYLE_BG_URL_MAX];
+  size_t bg_url_count;
 };
 
 /* Reset & parse CSS3 stylesheet (evaluates @media against viewport). */
