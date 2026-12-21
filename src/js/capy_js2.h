@@ -377,6 +377,8 @@ struct j2_vm {
   char selection_text[1024];
   size_t selection_node;
   size_t active_edit_node;
+  size_t edit_text_node, edit_offset; /* UTF-8 byte offset within one text leaf */
+  int edit_busy;
   int dom_dirty;
   int canvas_dirty;
   int media_dirty;
@@ -408,6 +410,10 @@ int j2_dispatch_mouse(struct j2_vm *vm, const char *type, int x, int y,
 int j2_dispatch_simple(struct j2_vm *vm, const char *type, size_t target_node);
 int j2_dispatch_event_obj(struct j2_vm *vm, const char *type,
                           size_t target_node, struct j2_obj *ev);
+size_t j2_edit_host(const struct j2_vm *vm, size_t node);
+void j2_edit_focus(struct j2_vm *vm, size_t node);
+int j2_edit_text(struct j2_vm *vm, const char *text, size_t len, int backspace);
+int j2_edit_key(struct j2_vm *vm, const char *key);
 const struct capy_js_canvas *j2_get_canvas(const struct j2_vm *vm,
                                            size_t dom_node);
 int j2_take_redirect(struct j2_vm *vm, char *out_url, size_t out_cap);

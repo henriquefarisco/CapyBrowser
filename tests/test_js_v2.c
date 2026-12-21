@@ -63,6 +63,87 @@ static int h_rect(void *ctx, size_t dom_node, int32_t *x, int32_t *y,
 static struct capy_dom_doc g_dom;
 static struct j2_vm g_vm;
 
+static void test_script_budget(struct capy_test_ctx *tc, struct j2_hooks *hk,
+                               size_t padding, int fits) {
+  const char *prefix = "<script>document.getElementById('out').textContent='partial';/*";
+  const char *suffix = "*/document.getElementById('out').textContent='done';</script>"
+                       "<p id=out>visible</p><template><script>"
+                       "document.getElementById('out').textContent='inert';"
+                       "</script></template>";
+  size_t len = strlen(prefix) + padding + strlen(suffix), i;
+  char *html = calloc(len + 1u, 1u);
+  char text[32];
+  CAPY_TEST_CHECK(tc, html != NULL);
+  if (!html) return;
+  memcpy(html, prefix, strlen(prefix));
+  memset(html + strlen(prefix), 'x', padding);
+  memcpy(html + strlen(prefix) + padding, suffix, strlen(suffix));
+  CAPY_TEST_CHECK(tc, capy_html_parse_mode(html, len, &g_dom, 1) == CAPY_DOM_OK);
+  free(html);
+  CAPY_TEST_CHECK(tc, g_dom.truncated == !fits);
+  if (!fits) {
+    for (i = 0; i < g_dom.warnings.count; i++)
+      if (g_dom.warnings.codes[i] == CAPY_DOM_WARN_STRING_BUDGET) break;
+    CAPY_TEST_CHECK(tc, i < g_dom.warnings.count);
+  }
+  CAPY_TEST_CHECK(tc, j2_init(&g_vm, &g_dom, "https://test.invalid/", hk) == 0);
+  (void)j2_run_page_scripts(&g_vm);
+  i = capy_dom_find_by_id(&g_dom, "out", 3u);
+  CAPY_TEST_CHECK(tc, capy_dom_get_text(&g_dom, i, text, sizeof(text)) > 0 &&
+                       strcmp(text, fits ? "done" : "visible") == 0);
+  j2_destroy(&g_vm);
+}
+
+static void test_contenteditable_editing(struct capy_test_ctx *tc,
+                                         struct j2_hooks *hk) {
+  const char *html =
+      "<div id='outer' contenteditable='true'>Hi"
+      "<span id='inner'></span>"
+      "<span id='ro' contenteditable='false'>RO</span></div>"
+      "<p id='plain'>Plain</p>"
+      "<script>"
+      "let inputs = 0; let prevent = false;"
+      "const outer = document.getElementById('outer');"
+      "outer.addEventListener('input', () => { inputs++; });"
+      "outer.addEventListener('keydown', (e) => { if (prevent) e.preventDefault(); });"
+      "</script>";
+  size_t outer, inner, ro, plain;
+  char buf[64];
+  const char *seq[] = {"c", "a", "p", "y", "4", "2", "Backspace", "3", "ç", "Backspace", "Escape"};
+  size_t i;
+  CAPY_TEST_CHECK(tc, capy_html_parse_mode(html, strlen(html), &g_dom, 1) == CAPY_DOM_OK);
+  CAPY_TEST_CHECK(tc, j2_init(&g_vm, &g_dom, "https://edit.invalid/", hk) == 0);
+  (void)j2_run_page_scripts(&g_vm);
+  outer = capy_dom_find_by_id(&g_dom, "outer", 5u);
+  inner = capy_dom_find_by_id(&g_dom, "inner", 5u);
+  ro = capy_dom_find_by_id(&g_dom, "ro", 2u);
+  plain = capy_dom_find_by_id(&g_dom, "plain", 5u);
+  CAPY_TEST_CHECK(tc, j2_edit_host(&g_vm, outer) == outer);
+  CAPY_TEST_CHECK(tc, j2_edit_host(&g_vm, inner) == outer);
+  CAPY_TEST_CHECK(tc, j2_edit_host(&g_vm, ro) == CAPY_DOM_NONE);
+  CAPY_TEST_CHECK(tc, j2_edit_host(&g_vm, plain) == CAPY_DOM_NONE);
+  (void)j2_dispatch_mouse(&g_vm, "click", 10, 10, 0, inner);
+  CAPY_TEST_CHECK(tc, g_vm.active_edit_node == outer);
+  for (i = 0u; i < sizeof(seq) / sizeof(seq[0]); ++i)
+    (void)j2_dispatch_key(&g_vm, "keydown", seq[i], 0);
+  capy_dom_get_text(&g_dom, outer, buf, sizeof(buf));
+  CAPY_TEST_CHECK(tc, strcmp(buf, "Hicapy43RO") == 0);
+  /* preventDefault blocks edits; re-entrancy guard blocks nested edit_text. */
+  (void)j2_eval(&g_vm, "prevent = true;", 15u, NULL);
+  (void)j2_dispatch_key(&g_vm, "keydown", "X", 88);
+  capy_dom_get_text(&g_dom, outer, buf, sizeof(buf));
+  CAPY_TEST_CHECK(tc, strcmp(buf, "Hicapy43RO") == 0);
+  (void)j2_eval(&g_vm, "prevent = false; outer.addEventListener('input', () => { document.execCommand('insertText', false, '!'); });", 106u, NULL);
+  (void)j2_dispatch_key(&g_vm, "keydown", "!", 49);
+  capy_dom_get_text(&g_dom, outer, buf, sizeof(buf));
+  CAPY_TEST_CHECK(tc, strcmp(buf, "Hicapy43!RO") == 0);
+  /* Clicking non-editable node unfocuses editor host. */
+  (void)j2_dispatch_mouse(&g_vm, "click", 5, 5, 0, plain);
+  CAPY_TEST_CHECK(tc, g_vm.active_edit_node == CAPY_DOM_NONE);
+  j2_destroy(&g_vm);
+  CAPY_TEST_CHECK(tc, g_vm.gc_head == NULL && g_vm.gc_bytes == 0u);
+}
+
 int main(void) {
   struct capy_test_ctx tc = {0, 0};
   struct j2_hooks hk;
@@ -195,5 +276,10 @@ int main(void) {
     CAPY_TEST_CHECK(&tc, j2_take_media_dirty(&g_vm) == 1);
   }
   j2_destroy(&g_vm);
+  CAPY_TEST_CHECK(&tc, g_vm.gc_head == NULL && g_vm.gc_bytes == 0u);
+  test_script_budget(&tc, &hk, 131073u, 1);
+  test_script_budget(&tc, &hk, 1048577u, 1);
+  test_script_budget(&tc, &hk, CAPY_DOM_STRING_ARENA, 0);
+  test_contenteditable_editing(&tc, &hk);
   return capy_test_report(&tc, "js_v2");
 }

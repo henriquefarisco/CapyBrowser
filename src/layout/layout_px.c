@@ -7,6 +7,9 @@
 
 #include <string.h>
 
+_Static_assert(CAPY_DOM_MAX_NODES <= UINT16_MAX && CAPY_DL_PX_MAX_NODES <= UINT16_MAX,
+               "flex scratch index too narrow");
+
 static void lpx_emit_box_bg(struct lpx_ctx *c, size_t dom_node,
                             const struct capy_style_computed *st, int32_t x,
                             int32_t y, int32_t w, int32_t h, int is_fixed) {
@@ -91,7 +94,7 @@ static int32_t lpx_layout_flex(struct lpx_ctx *c, size_t idx,
                                const struct capy_style_computed *st,
                                int32_t cx, int32_t cy, int32_t cw,
                                int is_fixed, size_t link_node) {
-  size_t kids[64];
+  uint16_t *kids = c->dl->scratch[c->depth - 1].flex.kids;
   size_t nkids = 0u, ch = c->dom->nodes[idx].first_child, i;
   while (ch != CAPY_DOM_NONE && ch < c->dom->node_count && nkids < 64u) {
     const struct capy_style_computed *cst = &c->styles->styles[ch];
@@ -100,14 +103,14 @@ static int32_t lpx_layout_flex(struct lpx_ctx *c, size_t idx,
       if (cst->position == CAPY_POS_ABSOLUTE || cst->position == CAPY_POS_FIXED)
         lpx_layout_oof(c, ch, is_fixed);
       else
-        kids[nkids++] = ch;
+        kids[nkids++] = (uint16_t)ch;
     }
     ch = c->dom->nodes[ch].next_sibling;
   }
   if (nkids == 0u) return 0;
   if (st->flex_reverse) {
     for (i = 0u; i < nkids / 2u; ++i) {
-      size_t tmp = kids[i];
+      uint16_t tmp = kids[i];
       kids[i] = kids[nkids - 1u - i];
       kids[nkids - 1u - i] = tmp;
     }
@@ -118,17 +121,32 @@ static int32_t lpx_layout_flex(struct lpx_ctx *c, size_t idx,
       const struct capy_style_computed *kst = &c->styles->styles[kids[i]];
       int32_t mw = cw - kst->margin[1] - kst->margin[3];
       int32_t used_w = 0;
+      enum capy_align al = kst->has_align_self ? kst->align_self : st->align_items;
+      size_t start = c->dl->node_count;
+      if (al != CAPY_ALIGN_STRETCH && kst->width.unit == CAPY_LEN_AUTO &&
+          !kst->margin_auto[1] && !kst->margin_auto[3]) {
+        int32_t pref = lpx_measure_intrinsic_w(c, kids[i], mw);
+        if (pref > 0 && pref < mw) mw = pref;
+      }
       yy += kst->margin[0];
       yy += lpx_layout_node(c, kids[i], cx + kst->margin[3], yy, mw, &used_w,
                             is_fixed, link_node);
+      if (!kst->margin_auto[1] && !kst->margin_auto[3] &&
+          (al == CAPY_ALIGN_CENTER || al == CAPY_ALIGN_END)) {
+        int32_t dx = cw - used_w - kst->margin[1] - kst->margin[3];
+        lpx_shift_nodes(c->dl, start, c->dl->node_count,
+                        al == CAPY_ALIGN_CENTER ? dx / 2 : dx, 0);
+      }
       yy += kst->margin[2];
       if (i + 1u < nkids) yy += st->gap_y;
     }
     return yy - cy;
   }
   {
-    int32_t item_w[64], item_h[64];
-    size_t item_start[64], row_s = 0u;
+    int32_t *item_w = c->dl->scratch[c->depth - 1].flex.width;
+    int32_t *item_h = c->dl->scratch[c->depth - 1].flex.height;
+    uint16_t *item_start = c->dl->scratch[c->depth - 1].flex.start;
+    size_t row_s = 0u;
     int32_t total_base = 0, total_grow = 0, max_h = 0, rx = cx, cur_y = cy;
     size_t gaps_w = (nkids > 1u) ? (size_t)st->gap_x * (nkids - 1u) : 0u;
     int32_t free_space;
@@ -171,15 +189,18 @@ static int32_t lpx_layout_flex(struct lpx_ctx *c, size_t idx,
       if (st->flex_wrap && i > row_s && rx + item_w[i] > cx + cw) {
         size_t k;
         for (k = row_s; k < i; ++k) {
+          const struct capy_style_computed *ks = &c->styles->styles[kids[k]];
+          enum capy_align al = ks->has_align_self ? ks->align_self : st->align_items;
           int32_t dy = 0;
-          if (st->align_items == CAPY_ALIGN_CENTER) dy = (max_h - item_h[k]) / 2;
-          else if (st->align_items == CAPY_ALIGN_END) dy = max_h - item_h[k];
-          lpx_shift_nodes(c->dl, item_start[k], 0, dy);
+          if (al == CAPY_ALIGN_CENTER) dy = (max_h - item_h[k]) / 2;
+          else if (al == CAPY_ALIGN_END) dy = max_h - item_h[k];
+          lpx_shift_nodes(c->dl, item_start[k],
+                          k + 1u < i ? item_start[k + 1u] : c->dl->node_count, 0, dy);
         }
         cur_y += max_h + st->gap_y;
         max_h = 0; rx = cx; row_s = i;
       }
-      item_start[i] = c->dl->node_count;
+      item_start[i] = (uint16_t)c->dl->node_count;
       item_h[i] = lpx_layout_node(c, kids[i], rx + kst->margin[3],
                                   cur_y + kst->margin[0], item_w[i], &used_w,
                                   is_fixed, link_node);
@@ -201,7 +222,8 @@ static int32_t lpx_layout_flex(struct lpx_ctx *c, size_t idx,
       int32_t dy = 0;
       if (al == CAPY_ALIGN_CENTER) dy = (max_h - item_h[i]) / 2;
       else if (al == CAPY_ALIGN_END) dy = max_h - item_h[i];
-      lpx_shift_nodes(c->dl, item_start[i], 0, dy);
+      lpx_shift_nodes(c->dl, item_start[i],
+                      i + 1u < nkids ? item_start[i + 1u] : c->dl->node_count, 0, dy);
     }
     return (cur_y - cy) + max_h;
   }
@@ -212,7 +234,8 @@ static int32_t lpx_layout_grid(struct lpx_ctx *c, size_t idx,
                                int32_t cx, int32_t cy, int32_t cw,
                                int is_fixed, size_t link_node) {
   uint32_t ncols = st->grid_cols ? st->grid_cols : 1u, col;
-  int32_t col_w[CAPY_STYLE_MAX_GRID_COLS], col_x[CAPY_STYLE_MAX_GRID_COLS];
+  int32_t *col_w = c->dl->scratch[c->depth - 1].grid.width;
+  int32_t *col_x = c->dl->scratch[c->depth - 1].grid.x;
   int32_t fixed_sum = 0, fr_sum = 0, total_gap, row_y = cy, row_h = 0;
   size_t ch = c->dom->nodes[idx].first_child;
   if (st->grid_auto_min_px > 0u) {
@@ -289,7 +312,7 @@ static void lpx_collect_table_rows(const struct capy_dom_doc *dom, size_t root,
 static int32_t lpx_layout_table(struct lpx_ctx *c, size_t idx, int32_t cx,
                                 int32_t cy, int32_t cw, int is_fixed,
                                 size_t link_node) {
-  size_t rows[64];
+  size_t *rows = c->dl->scratch[c->depth - 1].rows;
   size_t nrows = 0u, ri, max_cols = 1u;
   int32_t cur_y = cy;
   lpx_collect_table_rows(c->dom, idx, rows, &nrows);
@@ -325,6 +348,40 @@ static int32_t lpx_layout_table(struct lpx_ctx *c, size_t idx, int32_t cx,
   return cur_y - cy;
 }
 
+/* Atomic inline boxes advance by the painted border box and their margins.
+ * Wrapping must finish the old line without moving the newly emitted nodes. */
+static void lpx_flow_atomic(struct lpx_ctx *c, size_t idx,
+                            const struct capy_style_computed *parent,
+                            int32_t x, int32_t avail_w, int32_t *cur_x,
+                            int32_t *cur_y, int32_t *line_h, size_t *line_first,
+                            int is_fixed, size_t link_node, int32_t *max_lw) {
+  const struct capy_style_computed *st = &c->styles->styles[idx];
+  size_t start = c->dl->node_count;
+  int32_t aw = avail_w, w = 0, h;
+  if (lpx_is_hidden_input(c->dom, idx)) return;
+  if (!lpx_is_replaced(&c->dom->nodes[idx]) && st->width.unit == CAPY_LEN_AUTO) {
+    int32_t pref = lpx_measure_intrinsic_w(c, idx, avail_w);
+    if (pref > 0 && pref < aw) aw = pref;
+  }
+  h = lpx_layout_node(c, idx, *cur_x + st->margin[3], *cur_y + st->margin[0],
+                      aw, &w, is_fixed, link_node);
+  w += st->margin[1] + st->margin[3];
+  h += st->margin[0] + st->margin[2];
+  if (!parent->white_space_nowrap && !parent->white_space_pre &&
+      *cur_x > x && *cur_x + w > x + avail_w) {
+    int32_t dy = *line_h ? *line_h : (int32_t)lpx_lh(parent);
+    lpx_align_span(c->dl, *line_first, start, *cur_x - x, avail_w, parent->text_align);
+    lpx_shift_nodes(c->dl, start, c->dl->node_count, x - *cur_x, dy);
+    *cur_x = x;
+    *cur_y += dy;
+    *line_h = 0;
+    *line_first = start;
+  }
+  if (h > *line_h) *line_h = h;
+  *cur_x += w;
+  if (*cur_x - x > *max_lw) *max_lw = *cur_x - x;
+}
+
 /* Recursively emit an inline element's children into the shared parent line. */
 static void lpx_flow_inline_elem(struct lpx_ctx *c, size_t idx, int32_t x,
                                  int32_t y, int32_t avail_w, int32_t *cur_x,
@@ -348,31 +405,12 @@ static void lpx_flow_inline_elem(struct lpx_ctx *c, size_t idx, int32_t x,
                             cn->text_len, x, y, avail_w, cur_x, cur_y, line_h,
                             line_first, is_fixed, link_node, max_lw);
     } else if (cn->type == CAPY_DOM_ELEMENT && cs->display != CAPY_DISP_NONE) {
-      if (lpx_is_replaced(cn)) {
-        int32_t iw = 0, ih;
-        size_t s0 = c->dl->node_count;
-        ih = lpx_layout_replaced(c, ch, *cur_x, *cur_y, avail_w, &iw, is_fixed, link_node);
-        if (*cur_x > x && *cur_x + iw > x + avail_w) {
-          lpx_shift_nodes(c->dl, s0, x - *cur_x, *line_h ? *line_h : 16);
-          *cur_x = x; *cur_y += *line_h ? *line_h : 16; *line_h = ih;
-        } else if (ih > *line_h) *line_h = ih;
-        *cur_x += iw + 4;
-        if (*cur_x - x > *max_lw) *max_lw = *cur_x - x;
-      } else if (cs->display == CAPY_DISP_INLINE) {
+      if (!lpx_is_replaced(cn) && cs->display == CAPY_DISP_INLINE) {
         lpx_flow_inline_elem(c, ch, x, y, avail_w, cur_x, cur_y, line_h,
                              line_first, is_fixed, link_node, max_lw);
       } else {
-        int32_t iw = lpx_measure_intrinsic_w(c, ch, avail_w), uw = 0, ih;
-        if (*cur_x > x && *cur_x + iw > x + avail_w) {
-          lpx_align_line(c->dl, *line_first, *cur_x - x, avail_w, st->text_align);
-          *cur_x = x; *cur_y += *line_h ? *line_h : (int32_t)lpx_lh(st);
-          *line_h = 0; *line_first = c->dl->node_count;
-        }
-        ih = lpx_layout_node(c, ch, *cur_x, *cur_y, iw > 0 ? iw : avail_w,
-                             &uw, is_fixed, link_node);
-        if (ih > *line_h) *line_h = ih;
-        *cur_x += uw + 4;
-        if (*cur_x - x > *max_lw) *max_lw = *cur_x - x;
+        lpx_flow_atomic(c, ch, st, x, avail_w, cur_x, cur_y, line_h,
+                        line_first, is_fixed, link_node, max_lw);
       }
     }
     ch = cn->next_sibling;
@@ -422,16 +460,17 @@ int32_t lpx_layout_node(struct lpx_ctx *c, size_t idx, int32_t x, int32_t y,
   } else box_w = avail_w;
   if (st->max_width.unit == CAPY_LEN_PX || st->max_width.unit == CAPY_LEN_PCT) {
     int32_t mw = lpx_resolve_len(st->max_width, avail_w, box_w);
+    if (!st->border_box) mw += pad_x + brd_x;
     if (box_w > mw) box_w = mw;
   }
   if (st->min_width.unit == CAPY_LEN_PX || st->min_width.unit == CAPY_LEN_PCT) {
     int32_t mnw = lpx_resolve_len(st->min_width, avail_w, 0);
+    if (!st->border_box) mnw += pad_x + brd_x;
     if (box_w < mnw) box_w = mnw;
   }
-  if (st->margin_auto[1] && st->margin_auto[3] && avail_w > box_w)
-    x += (avail_w - box_w) / 2;
-  else if (st->margin_auto[3] && !st->margin_auto[1] && avail_w > box_w)
-    x += (avail_w - box_w);
+  if (st->display != CAPY_DISP_INLINE_BLOCK && st->display != CAPY_DISP_INLINE_FLEX &&
+      st->margin_auto[3] && avail_w > box_w)
+    x += (avail_w - box_w) / (st->margin_auto[1] ? 2 : 1);
   if (st->position == CAPY_POS_RELATIVE) {
     if (st->left.unit == CAPY_LEN_PX) x += st->left.value / 100;
     if (st->top.unit == CAPY_LEN_PX) y += st->top.value / 100;
@@ -491,43 +530,30 @@ int32_t lpx_layout_node(struct lpx_ctx *c, size_t idx, int32_t x, int32_t y,
                                 cn->text_len, content_x, content_y, content_w,
                                 &cur_x, &cur_y, &line_h, &line_first,
                                 fixed_here, link_node, &max_lw);
-        } else if (lpx_is_replaced(cn)) {
-          int32_t iw = 0, ih;
-          size_t s0 = c->dl->node_count;
-          ih = lpx_layout_replaced(c, ch, cur_x, cur_y, content_w, &iw, fixed_here, link_node);
-          if (cur_x > content_x && cur_x + iw > content_x + content_w) {
-            lpx_shift_nodes(c->dl, s0, content_x - cur_x, line_h ? line_h : 16);
-            cur_x = content_x; cur_y += line_h ? line_h : 16; line_h = ih;
-          } else if (ih > line_h) line_h = ih;
-          cur_x += iw + 4;
-          if (cur_x - content_x > max_lw) max_lw = cur_x - content_x;
-        } else if (cs->display == CAPY_DISP_INLINE) {
+        } else if (!lpx_is_replaced(cn) && cs->display == CAPY_DISP_INLINE) {
           lpx_flow_inline_elem(c, ch, content_x, content_y, content_w,
                                &cur_x, &cur_y, &line_h, &line_first,
                                fixed_here, link_node, &max_lw);
         } else {
-          int32_t iw = lpx_measure_intrinsic_w(c, ch, content_w), uw = 0, ih;
-          if (cur_x > content_x && cur_x + iw > content_x + content_w) {
-            lpx_align_line(c->dl, line_first, cur_x - content_x, content_w, st->text_align);
-            cur_x = content_x; cur_y += line_h ? line_h : (int32_t)lpx_lh(st);
-            line_h = 0; line_first = c->dl->node_count;
-          }
-          ih = lpx_layout_node(c, ch, cur_x, cur_y, iw > 0 ? iw : content_w,
-                               &uw, fixed_here, link_node);
-          if (ih > line_h) line_h = ih;
-          cur_x += uw + 4;
-          if (cur_x - content_x > max_lw) max_lw = cur_x - content_x;
+          lpx_flow_atomic(c, ch, st, content_x, content_w, &cur_x, &cur_y, &line_h,
+                          &line_first, fixed_here, link_node, &max_lw);
         }
       } else if (cn->type == CAPY_DOM_ELEMENT && cs->display != CAPY_DISP_NONE) {
         int32_t uw = 0;
+        int32_t aw = content_w - cs->margin[1] - cs->margin[3];
+        size_t start = c->dl->node_count;
         if (cur_x > content_x || line_h > 0) {
           lpx_align_line(c->dl, line_first, cur_x - content_x, content_w, st->text_align);
           cur_x = content_x; cur_y += line_h; line_h = 0; line_first = c->dl->node_count;
         }
         cur_y += cs->margin[0];
         cur_y += lpx_layout_node(c, ch, content_x + cs->margin[3], cur_y,
-                                 content_w - cs->margin[1] - cs->margin[3],
-                                 &uw, fixed_here, link_node);
+                                 aw, &uw, fixed_here, link_node);
+        if (lpx_is_replaced(cn) && cs->margin_auto[3] && aw > uw)
+          lpx_shift_nodes(c->dl, start, c->dl->node_count,
+                          (aw - uw) / (cs->margin_auto[1] ? 2 : 1), 0);
+        else if (!cs->margin_auto[1] && !cs->margin_auto[3] && st->align_descendants)
+          lpx_align_line(c->dl, start, uw, aw, (enum capy_text_align)st->align_descendants);
         cur_y += cs->margin[2];
         line_first = c->dl->node_count;
       }
@@ -538,8 +564,6 @@ int32_t lpx_layout_node(struct lpx_ctx *c, size_t idx, int32_t x, int32_t y,
       cur_y += line_h;
     }
     content_h = cur_y - content_y;
-    if (out_w) *out_w = (st->display == CAPY_DISP_INLINE || st->display == CAPY_DISP_INLINE_BLOCK)
-                            ? (max_lw + pad_x + brd_x) : box_w;
   }
 
   total_h = content_h + pad_y + brd_y;
@@ -554,8 +578,7 @@ int32_t lpx_layout_node(struct lpx_ctx *c, size_t idx, int32_t x, int32_t y,
   if (bg_idx < c->dl->node_count && c->dl->nodes[bg_idx].kind == CAPY_DL_PX_RECT &&
       c->dl->nodes[bg_idx].dom_node == idx)
     c->dl->nodes[bg_idx].h = total_h;
-  if (out_w && st->display != CAPY_DISP_INLINE && st->display != CAPY_DISP_INLINE_BLOCK)
-    *out_w = box_w;
+  if (out_w) *out_w = box_w;
   c->clip = saved_clip; c->cb = saved_cb; c->z_ctx = saved_z;
   c->depth--;
   return total_h;

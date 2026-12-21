@@ -153,20 +153,23 @@ static size_t lpx_collapse_ws(const char *src, size_t slen, int pre,
 void lpx_align_line(struct capy_dl_px *dl, size_t first_node,
                     int32_t line_w, int32_t avail_w,
                     enum capy_text_align align) {
+  lpx_align_span(dl, first_node, dl->node_count, line_w, avail_w, align);
+}
+
+void lpx_align_span(struct capy_dl_px *dl, size_t from, size_t end,
+                    int32_t line_w, int32_t avail_w, enum capy_text_align align) {
   int32_t shift = 0;
-  size_t k;
   if (avail_w <= line_w) return;
   if (align == CAPY_TALIGN_CENTER) shift = (avail_w - line_w) / 2;
   else if (align == CAPY_TALIGN_RIGHT) shift = avail_w - line_w;
-  if (shift <= 0) return;
-  for (k = first_node; k < dl->node_count; ++k) dl->nodes[k].x += shift;
+  lpx_shift_nodes(dl, from, end, shift, 0);
 }
 
-void lpx_shift_nodes(struct capy_dl_px *dl, size_t from, int32_t dx,
-                     int32_t dy) {
+void lpx_shift_nodes(struct capy_dl_px *dl, size_t from, size_t end,
+                     int32_t dx, int32_t dy) {
   size_t i;
   if (dx == 0 && dy == 0) return;
-  for (i = from; i < dl->node_count; ++i) {
+  for (i = from; i < end; ++i) {
     dl->nodes[i].x += dx;
     dl->nodes[i].y += dy;
   }
