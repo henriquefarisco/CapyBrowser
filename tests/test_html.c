@@ -263,6 +263,26 @@ static void test_accessors(struct capy_test_ctx *ctx) {
                            memcmp(g_doc.strings + text->text_off, "hi", 2) == 0);
 }
 
+static void test_scripting_mode(struct capy_test_ctx *ctx) {
+  const char *html = "<noscript><meta http-equiv=refresh content='0;url=/off'>"
+                     "<b id=off>&amp;</b></NOSCRIPT>"
+                     "<template><meta http-equiv=refresh content='0;url=/tmp'>"
+                     "</template><meta http-equiv=refresh content='1;url=/on'>";
+  char url[32], text[128];
+  unsigned delay;
+  size_t n;
+  CAPY_TEST_CHECK(ctx, capy_html_parse(html, strlen(html), &g_doc) == CAPY_DOM_OK);
+  CAPY_TEST_CHECK(ctx, capy_dom_find_meta_refresh(&g_doc, &delay, url, sizeof(url)) &&
+                       delay == 0 && strcmp(url, "/off") == 0);
+  CAPY_TEST_CHECK(ctx, capy_html_parse_mode(html, strlen(html), &g_doc, 1) == CAPY_DOM_OK);
+  CAPY_TEST_CHECK(ctx, capy_dom_find_by_id(&g_doc, "off", 3) == CAPY_DOM_NONE);
+  CAPY_TEST_CHECK(ctx, capy_dom_find_meta_refresh(&g_doc, &delay, url, sizeof(url)) &&
+                       delay == 1 && strcmp(url, "/on") == 0);
+  n = capy_dom_query_selector(&g_doc, "noscript", 8);
+  CAPY_TEST_CHECK(ctx, capy_dom_get_text(&g_doc, n, text, sizeof(text)) > 0 &&
+                       strstr(text, "<b id=off>&amp;</b>") != NULL);
+}
+
 static void test_null_guards(struct capy_test_ctx *ctx) {
   CAPY_TEST_CHECK(ctx, capy_html_parse(NULL, 0, &g_doc) == CAPY_DOM_ERR_NULL);
   CAPY_TEST_CHECK(ctx, capy_html_parse("<p>x</p>", 8, NULL) == CAPY_DOM_ERR_NULL);
@@ -281,6 +301,7 @@ int main(int argc, char **argv) {
   }
   test_accessors(&ctx);
   test_null_guards(&ctx);
+  test_scripting_mode(&ctx);
 
   return capy_test_report(&ctx, "dom");
 }

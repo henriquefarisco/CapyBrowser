@@ -95,6 +95,13 @@ int capy_page_render(const char *html, size_t html_len, const char *css,
                      size_t css_len, const char *base_url,
                      long viewport_width, struct capy_page *out);
 
+/* Scripting is enabled during parsing. Execution is left to the embedding
+ * runtime after its policy checks. */
+int capy_page_render_for_runtime(const char *html, size_t html_len,
+                                  const char *css, size_t css_len,
+                                  const char *base_url, long viewport_width,
+                                  struct capy_page *out);
+
 /*
  * Etapa 12 additive entry point: parses HTML, runs inline <script> elements
  * inside the sandboxed CapyJS VM via the versioned DOM bridge (`js_policy`),

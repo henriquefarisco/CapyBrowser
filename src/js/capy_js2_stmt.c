@@ -456,6 +456,7 @@ int j2_init(struct j2_vm *vm, struct capy_dom_doc *doc, const char *page_url,
   vm->vp_h = 640u;
   vm->selection_node = CAPY_DOM_NONE;
   vm->active_edit_node = CAPY_DOM_NONE;
+  vm->edit_text_node = CAPY_DOM_NONE;
   if (page_url) {
     size_t n = j2_cstr_len(page_url);
     if (n >= sizeof(vm->page_url)) n = sizeof(vm->page_url) - 1u;
@@ -494,6 +495,10 @@ void j2_destroy(struct j2_vm *vm) {
   h = vm->gc_head;
   while (h) { h->marked = 0u; h = h->next; }
   vm->global_env = NULL; vm->cur_env = NULL;
+  /* The final sweep must also drop execution roots. In particular, "this"
+   * normally points to the window and retains the entire document graph. */
+  vm->cur_this = vm->flow_val = vm->thrown_val = j2_v_undef();
+  vm->cur_super_proto = NULL; vm->cur_super_ctor = NULL;
   vm->window_obj = NULL; vm->doc_obj = NULL; vm->location_obj = NULL;
   vm->history_obj = NULL; vm->navigator_obj = NULL; vm->console_obj = NULL;
   vm->math_obj = NULL; vm->promise_ns = NULL; vm->date_ns = NULL;
@@ -553,6 +558,9 @@ static void j2_walk_scripts(struct j2_vm *vm, size_t idx) {
   size_t c;
   if (!vm->doc || idx >= vm->doc->node_count) return;
   nd = &vm->doc->nodes[idx];
+  if (nd->type == CAPY_DOM_ELEMENT &&
+      (strcmp(nd->name, "template") == 0 || strcmp(nd->name, "noscript") == 0))
+    return;
   if (nd->type == CAPY_DOM_ELEMENT && j2_mem_eq_ci(nd->name, j2_cstr_len(nd->name), "script")) {
     size_t off = 0u, len = 0u;
     if (!capy_dom_find_attr(vm->doc, nd, "src", &off, &len) &&
@@ -561,7 +569,9 @@ static void j2_walk_scripts(struct j2_vm *vm, size_t idx) {
       while (c != CAPY_DOM_NONE && c < vm->doc->node_count) {
         if (vm->doc->nodes[c].type == CAPY_DOM_TEXT &&
             vm->doc->nodes[c].text_len > 0u &&
-            vm->doc->nodes[c].text_len <= 524288u)
+            vm->doc->nodes[c].text_off <= vm->doc->string_len &&
+            vm->doc->nodes[c].text_len <=
+                vm->doc->string_len - vm->doc->nodes[c].text_off)
           (void)j2_eval(vm, vm->doc->strings + vm->doc->nodes[c].text_off,
                         vm->doc->nodes[c].text_len, NULL);
         c = vm->doc->nodes[c].next_sibling;
@@ -612,6 +622,7 @@ static int j2_fire_event(struct j2_vm *vm, const char *type, size_t target_node,
                          struct j2_obj *ev) {
   size_t path[32], plen = 0u, cur = target_node, i;
   int fired = 0;
+  if (!ev) return 0;
   ev->is_event = 1u;
   j2_obj_set_c(vm, ev, "type", j2_v_str(j2_str_c(vm, type)));
   j2_obj_set_c(vm, ev, "target", j2_dom_wrap_elem(vm, target_node));
@@ -665,18 +676,37 @@ int j2_dispatch_simple(struct j2_vm *vm, const char *type, size_t target_node) {
 
 int j2_dispatch_key(struct j2_vm *vm, const char *type, const char *key, int key_code) {
   struct j2_obj *ev = j2_obj_new(vm, NULL);
+  size_t target = vm->active_edit_node;
+  int fired;
+  if (!ev) return 0;
   j2_obj_set_c(vm, ev, "key", j2_v_str(j2_str_c(vm, key ? key : "")));
   j2_obj_set_c(vm, ev, "keyCode", j2_v_num((double)key_code));
-  return j2_fire_event(vm, type, vm->active_edit_node, ev);
+  fired = j2_fire_event(vm, type, target, ev);
+  if (!ev->ev_prevented && target != CAPY_DOM_NONE && target == vm->active_edit_node &&
+      key && strcmp(type, "keydown") == 0 && j2_edit_key(vm, key)) return 1;
+  return fired;
 }
 
 int j2_dispatch_mouse(struct j2_vm *vm, const char *type, int x, int y,
                       int button, size_t target_node) {
   struct j2_obj *ev = j2_obj_new(vm, NULL);
+  size_t previous = vm->active_edit_node;
+  int fired;
+  if (!ev) return 0;
   j2_obj_set_c(vm, ev, "clientX", j2_v_num((double)x));
   j2_obj_set_c(vm, ev, "clientY", j2_v_num((double)y));
   j2_obj_set_c(vm, ev, "button", j2_v_num((double)button));
-  return j2_fire_event(vm, type, target_node, ev);
+  fired = j2_fire_event(vm, type, target_node, ev);
+  if (!ev->ev_prevented && button == 0 && strcmp(type, "click") == 0 &&
+      previous == vm->active_edit_node) {
+    size_t host = j2_edit_host(vm, target_node);
+    j2_edit_focus(vm, host == CAPY_DOM_NONE ? CAPY_DOM_NONE : target_node);
+    if (host != previous || host != CAPY_DOM_NONE) {
+      vm->dom_dirty = 1;
+      return 1;
+    }
+  }
+  return fired;
 }
 
 const struct capy_js_canvas *j2_get_canvas(const struct j2_vm *vm, size_t dom_node) {

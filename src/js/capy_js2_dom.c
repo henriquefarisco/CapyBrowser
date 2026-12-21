@@ -140,6 +140,255 @@ static void j2d_set_inner_html(struct j2_vm *vm, size_t target_node,
   j2_notify_mutation(vm, target_node);
 }
 
+/* ---- Contenteditable focus & text editing ------------------------------ */
+
+static size_t j2d_last_text_leaf(const struct capy_dom_doc *doc, size_t root,
+                                 size_t host, size_t depth) {
+  const struct capy_dom_node *nd;
+  size_t c, found = CAPY_DOM_NONE;
+  if (!doc || root == CAPY_DOM_NONE || root >= doc->node_count ||
+      depth > CAPY_DOM_MAX_DEPTH)
+    return CAPY_DOM_NONE;
+  nd = &doc->nodes[root];
+  if (nd->type == CAPY_DOM_ELEMENT && root != host) {
+    size_t off = 0u, len = 0u;
+    if (capy_dom_find_attr(doc, nd, "contenteditable", &off, &len) &&
+        j2_mem_eq_ci(doc->strings + off, len, "false"))
+      return CAPY_DOM_NONE;
+  }
+  if (nd->type == CAPY_DOM_TEXT) return root;
+  c = nd->first_child;
+  while (c != CAPY_DOM_NONE && c < doc->node_count) {
+    size_t leaf = j2d_last_text_leaf(doc, c, host, depth + 1u);
+    if (leaf != CAPY_DOM_NONE) found = leaf;
+    c = doc->nodes[c].next_sibling;
+  }
+  return found;
+}
+
+static int j2d_is_descendant(const struct capy_dom_doc *doc, size_t anc,
+                             size_t node) {
+  size_t cur = node, depth = 0u;
+  if (!doc || anc == CAPY_DOM_NONE || node == CAPY_DOM_NONE) return 0;
+  while (cur != CAPY_DOM_NONE && cur < doc->node_count &&
+         depth++ <= CAPY_DOM_MAX_DEPTH) {
+    if (cur == anc) return 1;
+    cur = doc->nodes[cur].parent;
+  }
+  return 0;
+}
+
+static size_t j2d_utf8_prev(const char *s, size_t off) {
+  size_t prev;
+  if (off == 0u) return 0u;
+  prev = off - 1u;
+  while (prev > 0u && (((unsigned char)s[prev]) & 0xC0u) == 0x80u) prev--;
+  return prev;
+}
+
+static size_t j2d_utf8_next(const char *s, size_t len, size_t off) {
+  size_t next;
+  if (off >= len) return len;
+  next = off + 1u;
+  while (next < len && (((unsigned char)s[next]) & 0xC0u) == 0x80u) next++;
+  return next;
+}
+
+static int j2d_is_single_utf8_key(const char *key, size_t *out_len) {
+  unsigned char c0;
+  size_t len, i;
+  if (!key || !key[0]) return 0;
+  len = j2_cstr_len(key);
+  c0 = (unsigned char)key[0];
+  if (len == 1u) {
+    if (c0 >= 0x20u && c0 <= 0x7Eu) {
+      *out_len = 1u;
+      return 1;
+    }
+    return 0;
+  }
+  if ((c0 & 0xE0u) == 0xC0u && len == 2u) {
+    if (((unsigned char)key[1] & 0xC0u) == 0x80u) { *out_len = 2u; return 1; }
+  } else if ((c0 & 0xF0u) == 0xE0u && len == 3u) {
+    for (i = 1u; i < 3u; ++i)
+      if (((unsigned char)key[i] & 0xC0u) != 0x80u) return 0;
+    *out_len = 3u;
+    return 1;
+  } else if ((c0 & 0xF8u) == 0xF0u && len == 4u) {
+    for (i = 1u; i < 4u; ++i)
+      if (((unsigned char)key[i] & 0xC0u) != 0x80u) return 0;
+    *out_len = 4u;
+    return 1;
+  }
+  return 0;
+}
+
+size_t j2_edit_host(const struct j2_vm *vm, size_t node) {
+  size_t cur = node, host = CAPY_DOM_NONE, depth = 0u;
+  if (!vm || !vm->doc || node == CAPY_DOM_NONE || node >= vm->doc->node_count)
+    return CAPY_DOM_NONE;
+  if (vm->doc->nodes[cur].type == CAPY_DOM_TEXT)
+    cur = vm->doc->nodes[cur].parent;
+  while (cur != CAPY_DOM_NONE && cur < vm->doc->node_count &&
+         depth++ <= CAPY_DOM_MAX_DEPTH) {
+    const struct capy_dom_node *nd = &vm->doc->nodes[cur];
+    if (nd->type == CAPY_DOM_ELEMENT) {
+      size_t off = 0u, len = 0u;
+      if (capy_dom_find_attr(vm->doc, nd, "contenteditable", &off, &len)) {
+        const char *val = vm->doc->strings + off;
+        if (j2_mem_eq_ci(val, len, "false")) {
+          return host;
+        }
+        if (!j2_mem_eq_ci(val, len, "inherit")) {
+          host = cur;
+        }
+      }
+    }
+    cur = nd->parent;
+  }
+  return host;
+}
+
+void j2_edit_focus(struct j2_vm *vm, size_t node) {
+  size_t host, leaf;
+  if (!vm || !vm->doc || node == CAPY_DOM_NONE || node >= vm->doc->node_count) {
+    if (vm) {
+      vm->active_edit_node = CAPY_DOM_NONE;
+      vm->edit_text_node = CAPY_DOM_NONE;
+      vm->edit_offset = 0u;
+    }
+    return;
+  }
+  host = j2_edit_host(vm, node);
+  if (host == CAPY_DOM_NONE) {
+    vm->active_edit_node = node;
+    vm->edit_text_node = CAPY_DOM_NONE;
+    vm->edit_offset = 0u;
+    return;
+  }
+  vm->active_edit_node = host;
+  if (vm->doc->nodes[node].type == CAPY_DOM_TEXT) {
+    leaf = node;
+  } else {
+    leaf = j2d_last_text_leaf(vm->doc, node, host, 0u);
+    if (leaf == CAPY_DOM_NONE)
+      leaf = j2d_last_text_leaf(vm->doc, host, host, 0u);
+  }
+  vm->edit_text_node = leaf;
+  vm->edit_offset = (leaf != CAPY_DOM_NONE) ? vm->doc->nodes[leaf].text_len : 0u;
+}
+
+int j2_edit_text(struct j2_vm *vm, const char *text, size_t len, int backspace) {
+  struct capy_dom_doc *doc;
+  size_t host, leaf;
+  if (!vm || !vm->doc || vm->edit_busy) return 0;
+  doc = vm->doc;
+  host = j2_edit_host(vm, vm->active_edit_node);
+  if (host == CAPY_DOM_NONE) return 0;
+  leaf = vm->edit_text_node;
+  if (leaf == CAPY_DOM_NONE || leaf >= doc->node_count ||
+      doc->nodes[leaf].type != CAPY_DOM_TEXT ||
+      !j2d_is_descendant(doc, host, leaf) ||
+      j2_edit_host(vm, leaf) != host) {
+    leaf = j2d_last_text_leaf(doc, host, host, 0u);
+    vm->edit_text_node = leaf;
+    vm->edit_offset = (leaf != CAPY_DOM_NONE) ? doc->nodes[leaf].text_len : 0u;
+  }
+  if (leaf == CAPY_DOM_NONE) {
+    size_t ti;
+    if (backspace || !text || len == 0u) return 0;
+    if (doc->node_count >= CAPY_DOM_MAX_NODES ||
+        len > CAPY_DOM_STRING_ARENA - doc->string_len)
+      return 0;
+    ti = doc->node_count++;
+    memset(&doc->nodes[ti], 0, sizeof(doc->nodes[ti]));
+    doc->nodes[ti].type = CAPY_DOM_TEXT;
+    doc->nodes[ti].text_off = doc->string_len;
+    doc->nodes[ti].text_len = len;
+    doc->nodes[ti].parent = CAPY_DOM_NONE;
+    doc->nodes[ti].first_child = CAPY_DOM_NONE;
+    doc->nodes[ti].last_child = CAPY_DOM_NONE;
+    doc->nodes[ti].next_sibling = CAPY_DOM_NONE;
+    memcpy(doc->strings + doc->string_len, text, len);
+    doc->string_len += len;
+    (void)capy_dom_attach_child(doc, host, ti);
+    vm->edit_text_node = ti;
+    vm->edit_offset = len;
+  } else {
+    struct capy_dom_node *tn = &doc->nodes[leaf];
+    char buf[2048];
+    const char *src;
+    size_t cur_len = tn->text_len, off = vm->edit_offset, out_len = 0u, new_off = 0u;
+    if (tn->text_off > doc->string_len ||
+        cur_len > doc->string_len - tn->text_off)
+      return 0;
+    src = doc->strings + tn->text_off;
+    if (off > cur_len) off = cur_len;
+    if (backspace) {
+      size_t prev;
+      if (off == 0u) return 0;
+      prev = j2d_utf8_prev(src, off);
+      if (cur_len - (off - prev) > sizeof(buf)) return 0;
+      if (prev > 0u) memcpy(buf, src, prev);
+      if (cur_len > off) memcpy(buf + prev, src + off, cur_len - off);
+      out_len = prev + (cur_len - off);
+      new_off = prev;
+    } else {
+      size_t avail, take;
+      if (!text || len == 0u || cur_len >= sizeof(buf)) return 0;
+      avail = sizeof(buf) - cur_len;
+      take = len < avail ? len : avail;
+      if (off > 0u) memcpy(buf, src, off);
+      memcpy(buf + off, text, take);
+      if (cur_len > off) memcpy(buf + off + take, src + off, cur_len - off);
+      out_len = cur_len + take;
+      new_off = off + take;
+    }
+    if (out_len == 0u) {
+      tn->text_len = 0u;
+    } else {
+      if (out_len > CAPY_DOM_STRING_ARENA - doc->string_len) return 0;
+      memcpy(doc->strings + doc->string_len, buf, out_len);
+      tn->text_off = doc->string_len;
+      tn->text_len = out_len;
+      doc->string_len += out_len;
+    }
+    vm->edit_offset = new_off;
+  }
+  vm->dom_dirty = 1;
+  vm->edit_busy = 1;
+  j2_notify_mutation(vm, host);
+  (void)j2_dispatch_simple(vm, "input", host);
+  vm->edit_busy = 0;
+  return 1;
+}
+
+int j2_edit_key(struct j2_vm *vm, const char *key) {
+  size_t klen = 0u;
+  if (!vm || !vm->doc || !key) return 0;
+  if (strcmp(key, "Backspace") == 0) return j2_edit_text(vm, NULL, 0u, 1);
+  if (strcmp(key, "Enter") == 0) return j2_edit_text(vm, "\n", 1u, 0);
+  if (strcmp(key, "ArrowLeft") == 0 || strcmp(key, "ArrowRight") == 0) {
+    size_t leaf = vm->edit_text_node;
+    if (leaf != CAPY_DOM_NONE && leaf < vm->doc->node_count &&
+        vm->doc->nodes[leaf].type == CAPY_DOM_TEXT &&
+        j2d_is_descendant(vm->doc, vm->active_edit_node, leaf)) {
+      const struct capy_dom_node *tn = &vm->doc->nodes[leaf];
+      const char *src = vm->doc->strings + tn->text_off;
+      if (tn->text_off <= vm->doc->string_len &&
+          tn->text_len <= vm->doc->string_len - tn->text_off) {
+        if (vm->edit_offset > tn->text_len) vm->edit_offset = tn->text_len;
+        vm->edit_offset = (key[5] == 'L')
+                              ? j2d_utf8_prev(src, vm->edit_offset)
+                              : j2d_utf8_next(src, tn->text_len, vm->edit_offset);
+      }
+    }
+    return 0;
+  }
+  if (j2d_is_single_utf8_key(key, &klen)) return j2_edit_text(vm, key, klen, 0);
+  return 0;
+}
+
 /* ---- Globals registration ----------------------------------------------- */
 
 void j2_dom_init_globals(struct j2_vm *vm) {
@@ -304,9 +553,7 @@ struct j2_val j2_dom_get_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
       return j2_v_str(j2_str_c(vm, "false"));
     }
     if (j2_mem_eq_ci(k, klen, "iscontenteditable")) {
-      if (capy_dom_find_attr(vm->doc, nd, "contenteditable", &off, &len))
-        return j2_v_bool(!j2_mem_eq_ci(vm->doc->strings + off, len, "false"));
-      return j2_v_bool(0);
+      return j2_v_bool(j2_edit_host(vm, o->dom_node) != CAPY_DOM_NONE);
     }
     if (j2_mem_eq_ci(k, klen, "paused")) {
       struct j2_val pv;
@@ -470,7 +717,12 @@ void j2_dom_set_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
       j2d_check_media_script(vm, o->dom_node);
     } else if (j2_mem_eq_ci(k, klen, "contenteditable")) {
       (void)capy_dom_set_attr(vm->doc, o->dom_node, "contenteditable", 15u, s->data, s->len);
-      if (!j2_mem_eq_ci(s->data, s->len, "false")) vm->active_edit_node = o->dom_node;
+      if (j2_mem_eq_ci(s->data, s->len, "false")) {
+        if (vm->active_edit_node == o->dom_node ||
+            (vm->active_edit_node != CAPY_DOM_NONE &&
+             j2_edit_host(vm, vm->active_edit_node) == CAPY_DOM_NONE))
+          j2_edit_focus(vm, CAPY_DOM_NONE);
+      }
       vm->dom_dirty = 1;
     } else if (j2_mem_eq_ci(k, klen, "id") || j2_mem_eq_ci(k, klen, "value")) {
       (void)capy_dom_set_attr(vm->doc, o->dom_node, k, klen, s->data, s->len);
@@ -655,16 +907,9 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
     }
     if (j2_mem_eq_ci(m, mlen, "execcommand") && argc) {
       struct j2_str *cmd = j2_to_str(vm, args[0]);
-      if (j2_mem_eq_ci(cmd->data, cmd->len, "inserttext") && argc >= 3u &&
-          vm->active_edit_node != CAPY_DOM_NONE) {
-        char cur[1024];
-        size_t n = capy_dom_get_text(vm->doc, vm->active_edit_node, cur, sizeof(cur) - 2u);
+      if (j2_mem_eq_ci(cmd->data, cmd->len, "inserttext") && argc >= 3u) {
         struct j2_str *ins = j2_to_str(vm, args[2]);
-        size_t copy_n = ins->len < sizeof(cur) - 1u - n ? ins->len : sizeof(cur) - 1u - n;
-        memcpy(cur + n, ins->data, copy_n); cur[n + copy_n] = '\0';
-        (void)capy_dom_set_text(vm->doc, vm->active_edit_node, cur, n + copy_n);
-        vm->dom_dirty = 1;
-        (void)j2_dispatch_simple(vm, "input", vm->active_edit_node);
+        return j2_v_bool(j2_edit_text(vm, ins->data, ins->len, 0));
       } else if (j2_mem_eq_ci(cmd->data, cmd->len, "copy")) {
         j2d_copy(vm->clipboard, sizeof(vm->clipboard), vm->selection_text, j2_cstr_len(vm->selection_text));
       } else if (j2_mem_eq_ci(cmd->data, cmd->len, "bold") ||
@@ -878,7 +1123,13 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
                 j2_find_sub(mt->data, mt->len, "aac", 3u) != NULL);
       return j2_v_str(j2_str_c(vm, ok ? "probably" : ""));
     }
-    if (j2_mem_eq_ci(m, mlen, "focus")) { vm->active_edit_node = o->dom_node; return j2_v_undef(); }
+    if (j2_mem_eq_ci(m, mlen, "focus")) { j2_edit_focus(vm, o->dom_node); return j2_v_undef(); }
+    if (j2_mem_eq_ci(m, mlen, "blur")) {
+      if (vm->active_edit_node == o->dom_node ||
+          j2_edit_host(vm, o->dom_node) == vm->active_edit_node)
+        j2_edit_focus(vm, CAPY_DOM_NONE);
+      return j2_v_undef();
+    }
     if (j2_mem_eq_ci(m, mlen, "queryselector") && argc) {
       struct j2_str *sel = j2_to_str(vm, args[0]);
       size_t hit = CAPY_DOM_NONE;

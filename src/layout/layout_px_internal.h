@@ -50,8 +50,10 @@ int lpx_is_inline_like(const struct capy_dom_doc *dom,
 void lpx_align_line(struct capy_dl_px *dl, size_t first_node,
                     int32_t line_w, int32_t avail_w,
                     enum capy_text_align align);
-void lpx_shift_nodes(struct capy_dl_px *dl, size_t from, int32_t dx,
-                     int32_t dy);
+void lpx_align_span(struct capy_dl_px *dl, size_t from, size_t end,
+                    int32_t line_w, int32_t avail_w, enum capy_text_align align);
+void lpx_shift_nodes(struct capy_dl_px *dl, size_t from, size_t end,
+                     int32_t dx, int32_t dy);
 void lpx_emit_text_wrapped(struct lpx_ctx *c, size_t dom_node,
                            const struct capy_style_computed *st,
                            const char *raw, size_t raw_len, int32_t x,

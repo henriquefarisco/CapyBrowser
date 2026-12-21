@@ -58,6 +58,43 @@ static void build_attrs(struct capy_dom_doc *doc,
 
 int capy_html_parse(const char *html, size_t html_len,
                     struct capy_dom_doc *doc) {
+  return capy_html_parse_mode(html, html_len, doc, 0);
+}
+
+int capy_dom_in_template(const struct capy_dom_doc *doc, size_t idx) {
+  size_t depth = 0;
+  if (!doc) return 0;
+  while (idx < doc->node_count && depth++ < doc->node_count) {
+    if (strcmp(doc->nodes[idx].name, "template") == 0) return 1;
+    idx = doc->nodes[idx].parent;
+  }
+  return 0;
+}
+
+/* While parsing, script text nodes hold input offsets. Materialize them last,
+ * after attributes, visible text and CSS. Never retain an input pointer or a
+ * partial script, and never make the caller allocate another large buffer. */
+static void finish_scripts(struct capy_dom_doc *doc, const char *html) {
+  size_t i;
+  for (i = 1; i < doc->node_count; ++i) {
+    struct capy_dom_node *n = &doc->nodes[i];
+    if (n->type != CAPY_DOM_TEXT || n->parent >= doc->node_count ||
+        strcmp(doc->nodes[n->parent].name, "script") != 0)
+      continue;
+    if (n->text_len > CAPY_DOM_STRING_ARENA - doc->string_len) {
+      n->text_len = n->text_off = 0;
+      capy_dom_warn(doc, CAPY_DOM_WARN_STRING_BUDGET);
+      doc->truncated = 1;
+      continue;
+    }
+    memcpy(doc->strings + doc->string_len, html + n->text_off, n->text_len);
+    n->text_off = doc->string_len;
+    doc->string_len += n->text_len;
+  }
+}
+
+int capy_html_parse_mode(const char *html, size_t html_len,
+                         struct capy_dom_doc *doc, int scripting_enabled) {
   struct capy_html_tokenizer tk;
   struct capy_html_token tok;
   size_t stack[CAPY_DOM_MAX_DEPTH];
@@ -89,18 +126,21 @@ int capy_html_parse(const char *html, size_t html_len,
       case CAPY_HTML_TOKEN_TEXT: {
         size_t off = 0;
         size_t len = 0;
-        int decode = 1;
-        if (doc->nodes[parent].type == CAPY_DOM_ELEMENT &&
-            (strcmp(doc->nodes[parent].name, "script") == 0 ||
-             strcmp(doc->nodes[parent].name, "style") == 0)) {
-          decode = 0; /* script/style content is not entity-decoded */
-          if (strcmp(doc->nodes[parent].name, "script") == 0 &&
-              (tok.text_len > 131072u ||
-               doc->string_len + tok.text_len > (CAPY_DOM_STRING_ARENA / 2u))) {
-            break; /* skip huge inline script/hydration blobs to preserve DOM */
+        const char *tag = doc->nodes[parent].name;
+        if (strcmp(tag, "script") == 0) {
+          /* An unfinished script at EOF must not execute, including at the
+           * input budget boundary. */
+          if (tk.pos == in_len) {
+            capy_dom_warn(doc, CAPY_DOM_WARN_UNCLOSED_TAG);
+            break;
           }
+          off = (size_t)(tok.text - html);
+          len = tok.text_len;
+        } else {
+          int raw = strcmp(tag, "style") == 0 ||
+                    (scripting_enabled && strcmp(tag, "noscript") == 0);
+          capy_dom_intern(doc, tok.text, tok.text_len, 0, !raw, &off, &len);
         }
-        capy_dom_intern(doc, tok.text, tok.text_len, 0, decode, &off, &len);
         if (len > 0) {
           size_t idx = capy_dom_new_node(doc, CAPY_DOM_TEXT);
           if (idx != CAPY_DOM_NONE) {
@@ -113,6 +153,11 @@ int capy_html_parse(const char *html, size_t html_len,
       }
       case CAPY_HTML_TOKEN_START: {
         size_t idx = capy_dom_new_node(doc, CAPY_DOM_ELEMENT);
+        if (scripting_enabled && strcmp(tok.name, "noscript") == 0) {
+          strcpy(tk.raw_end, tok.name);
+          tk.in_raw = 1;
+          tok.self_closing = 0;
+        }
         if (strcmp(tok.name, "script") == 0) {
           /* Script nodes remain inspectable in the DOM, but the static engine
            * never executes or lays them out. Surface that policy decision to
@@ -169,6 +214,7 @@ int capy_html_parse(const char *html, size_t html_len,
     }
   }
 
+  finish_scripts(doc, html);
   return CAPY_DOM_OK;
 }
 
@@ -235,6 +281,7 @@ int capy_dom_find_meta_refresh(const struct capy_dom_doc *dom,
     const char *c;
     unsigned int delay = 0u;
     if (n->type != CAPY_DOM_ELEMENT || strcmp(n->name, "meta") != 0) continue;
+    if (capy_dom_in_template(dom, i)) continue;
     if (!capy_dom_find_attr(dom, n, "http-equiv", &eoff, &elen) ||
         !capy_dom_find_attr(dom, n, "content", &coff, &clen)) {
       continue;

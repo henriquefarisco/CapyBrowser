@@ -99,6 +99,13 @@ struct capy_dom_doc {
  */
 int capy_html_parse(const char *html, size_t html_len, struct capy_dom_doc *doc);
 
+/* Enable scripting-dependent tokenization without executing any scripts. */
+int capy_html_parse_mode(const char *html, size_t html_len,
+                         struct capy_dom_doc *doc, int scripting_enabled);
+
+/* Resources in template contents are inert until instantiated. */
+int capy_dom_in_template(const struct capy_dom_doc *doc, size_t idx);
+
 /* Accessors (also usable by M2/M3 and tests). */
 const struct capy_dom_node *capy_dom_node_at(const struct capy_dom_doc *doc,
                                              size_t index);

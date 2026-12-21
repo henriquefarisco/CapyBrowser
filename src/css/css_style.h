@@ -145,6 +145,7 @@ struct capy_style_computed {
   int32_t shadow_blur;
   uint32_t shadow_color;
   uint8_t opacity; /* 0..255 */
+  uint8_t align_descendants; /* HTML presentational hint, distinct from CSS text-align */
 
   /* Typography */
   uint32_t font_size;   /* px */

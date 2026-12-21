@@ -19,6 +19,84 @@ static uint32_t mock_measure(const char *s, size_t len, uint32_t fs, int bold,
   return (uint32_t)len * (fs >= 20u ? 10u : 7u);
 }
 
+static const struct capy_dl_px_node *box(const char *selector) {
+  size_t i, idx = capy_style_query_one(&g_dom, g_dom.root, selector, strlen(selector));
+  if (idx == CAPY_DOM_NONE) return NULL;
+  for (i = 0u; i < g_dl.node_count; i++)
+    if (g_dl.nodes[i].dom_node == idx) return &g_dl.nodes[i];
+  return NULL;
+}
+
+static void check_alignment(struct capy_test_ctx *ctx) {
+  const char *html =
+      "<body style='margin:0'>"
+      "<center><form id='f' style='width:400px;background:red'>"
+      "<table id='t' width='300' style='background:red'><tbody><tr><td align='center'>"
+      "<span id='ib' style='display:inline-block;width:200px;background:red'>"
+      "<div><input id='q' style='width:100%'></div></span></td></tr></tbody></table>"
+      "<input id='b' style='display:block;width:100px;margin:0 auto'>"
+      "<div id='r' style='width:100px;margin-left:auto;background:blue'></div>"
+      "</form></center>"
+      "<div style='text-align:center'>"
+      "<div id='plain' style='width:120px;background:blue'></div>"
+      "<div id='auto' style='max-width:280px;padding:10px;margin:0 auto;background:blue'></div>"
+      "<span style='display:inline-block;width:50%;background:blue' id='pct'></span></div>"
+      "<div style='width:40px;white-space:nowrap'><span>Two words</span></div>"
+      "<div style='display:flex;align-items:center'>"
+      "<div id='short' style='width:40px;height:20px;background:red'></div>"
+      "<div id='tall' style='width:40px;height:40px;background:blue'></div></div>"
+      "<div style='display:flex;flex-direction:column;align-items:center'>"
+      "<div id='col' style='width:120px;background:red'></div></div>"
+      "<div style='text-align:center;width:140px'>"
+      "<input id='one' style='width:100px'><input type='hidden'>"
+      "<input id='two' style='width:60px'></div></body>";
+  size_t i;
+  int whole = 0;
+  CAPY_TEST_CHECK(ctx, capy_html_parse(html, strlen(html), &g_dom) == CAPY_DOM_OK);
+  capy_style_sheet_init(&g_sheet, 800u, 600u, 0);
+  CAPY_TEST_CHECK(ctx, capy_style_compute(&g_dom, &g_sheet, &g_tree) == 0);
+  CAPY_TEST_CHECK(ctx, capy_layout_px(&g_dom, &g_tree, "", 800, 600, mock_measure, NULL, &g_dl) == 0);
+  CAPY_TEST_CHECK(ctx, box("#f") && box("#f")->x == 200);
+  CAPY_TEST_CHECK(ctx, box("#t") && box("#t")->x == 250 && box("#t")->w == 300);
+  CAPY_TEST_CHECK(ctx, box("#ib") && box("#ib")->x == 300);
+  CAPY_TEST_CHECK(ctx, box("#q") && box("#q")->x == 300 && box("#q")->w == 200);
+  CAPY_TEST_CHECK(ctx, box("#b") && box("#b")->x == 350);
+  CAPY_TEST_CHECK(ctx, box("#r") && box("#r")->x == 500);
+  CAPY_TEST_CHECK(ctx, box("#plain") && box("#plain")->x == 0);
+  CAPY_TEST_CHECK(ctx, box("#auto") && box("#auto")->x == 250 && box("#auto")->w == 300);
+  CAPY_TEST_CHECK(ctx, box("#pct") && box("#pct")->x == 200 && box("#pct")->w == 400);
+  for (i = 0u; i < g_dl.node_count; i++) {
+    const struct capy_dl_px_node *n = &g_dl.nodes[i];
+    if (n->kind == CAPY_DL_PX_TEXT && n->text_len == 9u &&
+        memcmp(g_dl.strings + n->text_off, "Two words", 9u) == 0) whole++;
+  }
+  CAPY_TEST_CHECK(ctx, whole == 1);
+  CAPY_TEST_CHECK(ctx, box("#short") && box("#tall") && box("#short")->y == box("#tall")->y + 10);
+  CAPY_TEST_CHECK(ctx, box("#col") && box("#col")->x == 340);
+  CAPY_TEST_CHECK(ctx, box("#one") && box("#one")->x == 20);
+  CAPY_TEST_CHECK(ctx, box("#two") && box("#two")->x == 40);
+}
+
+static void check_nested_layout(struct capy_test_ctx *ctx) {
+  static char html[8192];
+  const char *css = "div{display:flex;flex-direction:column;align-items:center}"
+                    ".nested{width:400px}.second{width:120px;height:8px;background:blue}";
+  size_t i;
+  strcpy(html, "<body style='margin:0'>");
+  for (i = 0; i < 84u; i++) strcat(html, "<div class='nested'>");
+  strcat(html, "<input id='deep' style='width:100px'>");
+  for (i = 0; i < 84u; i++) strcat(html, "<span class='second'></span></div>");
+  strcat(html, "</body>");
+  CAPY_TEST_CHECK(ctx, capy_html_parse(html, strlen(html), &g_dom) == CAPY_DOM_OK);
+  capy_style_sheet_init(&g_sheet, 400u, 600u, 0);
+  CAPY_TEST_CHECK(ctx, capy_style_parse(&g_sheet, css, strlen(css)) == 1);
+  CAPY_TEST_CHECK(ctx, capy_style_compute(&g_dom, &g_sheet, &g_tree) == 0);
+  CAPY_TEST_CHECK(ctx, capy_layout_px(&g_dom, &g_tree, "", 400, 600, mock_measure, NULL, &g_dl) == 0);
+  CAPY_TEST_CHECK(ctx, box("#deep") && box("#deep")->x == 150);
+  CAPY_TEST_CHECK(ctx, !g_dl.truncated && g_dl.node_count == 85u);
+  CAPY_TEST_CHECK(ctx, g_dl.nodes[84].x == 140 && g_dl.nodes[84].y == 34 + 83 * 8);
+}
+
 int main(void) {
   struct capy_test_ctx ctx = {0, 0};
   const char *html =
@@ -202,5 +280,7 @@ int main(void) {
     CAPY_TEST_CHECK(&ctx, hello_y >= 0 && world_y == hello_y && world_x > hello_x);
   }
 
+  check_alignment(&ctx);
+  check_nested_layout(&ctx);
   return capy_test_report(&ctx, "style_px");
 }

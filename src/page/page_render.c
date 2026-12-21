@@ -32,6 +32,7 @@ static void page_refresh_metadata(struct capy_page *page, int js_executed) {
 static int page_render_internal(const char *html, size_t html_len,
                                 const char *css, size_t css_len,
                                 const char *base_url, long viewport_width,
+                                int scripting_enabled,
                                 const struct capy_js_policy *js_policy,
                                 struct capy_page *out) {
   static const char empty_css[] = "";
@@ -56,7 +57,8 @@ static int page_render_internal(const char *html, size_t html_len,
     css = empty_css;
   }
 
-  if (capy_html_parse(html, html_len, &out->dom) != CAPY_DOM_OK) {
+  if (capy_html_parse_mode(html, html_len, &out->dom, scripting_enabled) !=
+      CAPY_DOM_OK) {
     page_refresh_metadata(out, 0);
     return CAPY_PAGE_ERR_HTML;
   }
@@ -105,7 +107,15 @@ int capy_page_render(const char *html, size_t html_len, const char *css,
                      size_t css_len, const char *base_url,
                      long viewport_width, struct capy_page *out) {
   return page_render_internal(html, html_len, css, css_len, base_url,
-                              viewport_width, NULL, out);
+                              viewport_width, 0, NULL, out);
+}
+
+int capy_page_render_for_runtime(const char *html, size_t html_len,
+                                  const char *css, size_t css_len,
+                                  const char *base_url, long viewport_width,
+                                  struct capy_page *out) {
+  return page_render_internal(html, html_len, css, css_len, base_url,
+                              viewport_width, 1, NULL, out);
 }
 
 int capy_page_render_with_js(const char *html, size_t html_len, const char *css,
@@ -117,7 +127,7 @@ int capy_page_render_with_js(const char *html, size_t html_len, const char *css,
     return CAPY_PAGE_ERR_NULL;
   }
   return page_render_internal(html, html_len, css, css_len, base_url,
-                              viewport_width, js_policy, out);
+                              viewport_width, js_policy->enabled, js_policy, out);
 }
 
 const char *capy_page_status_name(enum capy_page_status status) {

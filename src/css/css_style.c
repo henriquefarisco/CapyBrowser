@@ -1139,7 +1139,9 @@ static void cs_init_ua_defaults(const struct capy_dom_node *nd,
   st->font_italic = parent ? parent->font_italic : 0;
   st->font_mono = parent ? parent->font_mono : 0;
   st->text_align = parent ? parent->text_align : CAPY_TALIGN_LEFT;
+  st->align_descendants = parent ? parent->align_descendants : CAPY_TALIGN_LEFT;
   st->white_space_pre = parent ? parent->white_space_pre : 0;
+  st->white_space_nowrap = parent ? parent->white_space_nowrap : 0;
   st->list_style_none = parent ? parent->list_style_none : 0;
   st->visibility_hidden = parent ? parent->visibility_hidden : 0;
   st->text_underline = parent ? parent->text_underline : 0;
@@ -1208,7 +1210,44 @@ static void cs_init_ua_defaults(const struct capy_dom_node *nd,
       if (strcmp(t, "th") == 0) st->font_bold = 1;
     } else if (strcmp(t, "center") == 0) {
       st->text_align = CAPY_TALIGN_CENTER;
+      st->align_descendants = CAPY_TALIGN_CENTER;
     }
+  }
+}
+
+/* HTML rendering hints precede author rules. Only legacy alignment affects
+ * over-constrained block descendants; text-align alone affects line boxes. */
+static void cs_alignment_hints(const struct capy_dom_doc *dom,
+                               const struct capy_dom_node *nd,
+                               struct capy_style_computed *st) {
+  const char *name = nd->name;
+  size_t off, len;
+  if (strcmp(name, "table") == 0) {
+    if (capy_dom_find_attr(dom, nd, "width", &off, &len)) {
+      struct capy_len w;
+      size_t p = 0u;
+      if (cs_parse_fp100(dom->strings + off, len, &p, &w.value) && w.value > 0) {
+        if (p == len) w.unit = CAPY_LEN_PX;
+        else if (p + 1u == len && dom->strings[off + p] == '%') w.unit = CAPY_LEN_PCT;
+        else w.unit = CAPY_LEN_AUTO;
+        if (w.unit != CAPY_LEN_AUTO) st->width = w;
+      }
+    }
+    if (capy_dom_find_attr(dom, nd, "align", &off, &len) &&
+        cs_eq_ci(dom->strings + off, len, "center"))
+      st->margin_auto[1] = st->margin_auto[3] = 1;
+  } else if ((strcmp(name, "div") == 0 || strcmp(name, "td") == 0 ||
+              strcmp(name, "th") == 0 || strcmp(name, "tr") == 0 ||
+              strcmp(name, "thead") == 0 || strcmp(name, "tbody") == 0 ||
+              strcmp(name, "tfoot") == 0) &&
+             capy_dom_find_attr(dom, nd, "align", &off, &len)) {
+    const char *val = dom->strings + off;
+    if (cs_eq_ci(val, len, "center") || cs_eq_ci(val, len, "middle"))
+      st->text_align = CAPY_TALIGN_CENTER;
+    else if (cs_eq_ci(val, len, "right")) st->text_align = CAPY_TALIGN_RIGHT;
+    else if (cs_eq_ci(val, len, "left")) st->text_align = CAPY_TALIGN_LEFT;
+    else return;
+    st->align_descendants = (uint8_t)st->text_align;
   }
 }
 
@@ -1221,7 +1260,7 @@ struct match_entry {
 static void cs_walk_compute(const struct capy_dom_doc *dom,
                             const struct capy_style_sheet *sh,
                             struct capy_style_tree *out, size_t idx,
-                            size_t parent_idx) {
+                            size_t parent_idx, struct match_entry hits[64]) {
   const struct capy_dom_node *nd = &dom->nodes[idx];
   const struct capy_style_computed *ps =
       (parent_idx != CAPY_DOM_NONE) ? &out->styles[parent_idx] : NULL;
@@ -1229,9 +1268,9 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
   size_t child;
 
   cs_init_ua_defaults(nd, ps, st);
+  if (nd->type == CAPY_DOM_ELEMENT) cs_alignment_hints(dom, nd, st);
 
   if (nd->type == CAPY_DOM_ELEMENT && sh) {
-    struct match_entry hits[64];
     size_t nhits = 0u, ri, i, j;
     for (ri = 0u; ri < sh->rule_count && nhits < 64u; ++ri) {
       const struct capy_style_rule *r = &sh->rules[ri];
@@ -1292,7 +1331,7 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
 
   child = nd->first_child;
   while (child != CAPY_DOM_NONE && child < dom->node_count) {
-    cs_walk_compute(dom, sh, out, child, idx);
+    cs_walk_compute(dom, sh, out, child, idx, hits);
     child = dom->nodes[child].next_sibling;
   }
 }
@@ -1304,7 +1343,10 @@ int capy_style_compute(const struct capy_dom_doc *dom,
   memset(out, 0, sizeof(*out));
   out->node_count = dom->node_count;
   if (dom->node_count > 0u) {
-    cs_walk_compute(dom, sheet, out, dom->root, CAPY_DOM_NONE);
+    /* A node consumes all matches before visiting children. Reuse the
+     * scratch for this traversal instead of reserving 1 KiB per level. */
+    struct match_entry hits[64];
+    cs_walk_compute(dom, sheet, out, dom->root, CAPY_DOM_NONE, hits);
   }
   return 0;
 }

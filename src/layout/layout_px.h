@@ -87,6 +87,19 @@ struct capy_dl_px {
   int page_grad_stops;
   int32_t page_grad_angle_deg;
   int truncated;
+
+  /* Private scratch, owned by this caller's arena. Nested formatting contexts
+   * must preserve sibling data without growing the ring-3 stack per level. */
+  union {
+    struct {
+      uint16_t kids[64], start[64];
+      int32_t width[64], height[64];
+    } flex;
+    size_t rows[64];
+    struct {
+      int32_t width[CAPY_STYLE_MAX_GRID_COLS], x[CAPY_STYLE_MAX_GRID_COLS];
+    } grid;
+  } scratch[CAPY_DL_PX_MAX_DEPTH];
 };
 
 typedef uint32_t (*capy_measure_text_fn)(const char *text, size_t len,
