@@ -12,13 +12,13 @@ HTML_SRC := src/html/dom.c src/html/html_parse.c
 CSS_SRC := src/css/css_parse.c
 CASCADE_SRC := src/css/cascade.c
 LAYOUT_SRC := src/layout/layout.c
-STYLE_SRC := src/css/css_style.c src/layout/layout_px.c
+STYLE_SRC := src/css/css_style.c src/css/css_style_match.c src/layout/layout_px.c src/layout/layout_px_inline.c
 DL_SRC := src/displaylist/display_list.c
 DOWNLOAD_SRC := src/download/download.c
 SESSION_SRC := src/session/session.c
 FORMS_SRC := src/forms/forms.c
 JS_SRC := src/js/capy_js_lexer.c src/js/capy_js_vm.c src/js/capy_js_builtins.c src/js/capy_js_canvas.c src/js/capy_js_bridge.c src/js/capy_js_expr.c src/js/capy_js_eval.c src/js/capy_js_runtime.c
-JS2_SRC := src/js/capy_js2_heap.c src/js/capy_js2_regex.c src/js/capy_js2_stdlib.c src/js/capy_js2_dom.c src/js/capy_js2_eval.c
+JS2_SRC := src/js/capy_js2_heap.c src/js/capy_js2_regex.c src/js/capy_js2_stdlib.c src/js/capy_js2_stdlib_extra.c src/js/capy_js2_dom.c src/js/capy_js2_webapi.c src/js/capy_js2_lexer.c src/js/capy_js2_eval.c src/js/capy_js2_stmt.c
 PAGE_SRC := src/page/page_render.c
 # HTML parser reuses the C2 tokenizer + entity decoder.
 HTML_DEPS := src/text/html_entities.c src/text/html_tokenizer.c
@@ -183,7 +183,7 @@ $(JS_TEST_BIN): $(JS_SRC) $(PAGE_SRC) $(DL_SRC) $(LAYOUT_SRC) $(CASCADE_SRC) $(C
 
 # CapyJS 2.0 ES6+ GC runtime + Web APIs test (Acid Web Test JS suite).
 test-js-v2: $(JS2_TEST_BIN) ; $(JS2_TEST_BIN)
-$(JS2_TEST_BIN): $(JS2_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js_v2.c src/js/capy_js2.h src/js/capy_js.h src/css/css_style.h src/html/dom.h tests/harness/capy_test.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url -Itests/harness $(JS2_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js_v2.c $(LDFLAGS) -o $@ && chmod 755 $@
+$(JS2_TEST_BIN): $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js_v2.c src/js/capy_js2.h src/js/capy_js.h src/css/css_style.h src/html/dom.h tests/harness/capy_test.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url -Itests/harness $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js_v2.c $(LDFLAGS) -o $@ && chmod 755 $@
 
 # Interactive web, forms, Canvas 2D & live CapyJS runtime test.
 test-interactive: $(INTERACTIVE_TEST_BIN) ; $(INTERACTIVE_TEST_BIN)

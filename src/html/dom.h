@@ -15,10 +15,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Arena capacities (modern web pages: Google, YouTube, Acid test). */
-#define CAPY_DOM_MAX_NODES 4096u
-#define CAPY_DOM_MAX_ATTRS 4096u
-#define CAPY_DOM_STRING_ARENA 262144u
+/* Arena capacities for modern web documents. */
+#define CAPY_DOM_MAX_NODES 12288u
+#define CAPY_DOM_MAX_ATTRS 16384u
+#define CAPY_DOM_STRING_ARENA 2097152u
 #define CAPY_DOM_MAX_DEPTH 128u
 #define CAPY_DOM_TAG_MAX 32u
 

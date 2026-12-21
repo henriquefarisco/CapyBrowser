@@ -155,6 +155,9 @@ struct capy_js_canvas {
   double line_width;
   double tx;
   double ty;
+  double sx;
+  double sy;
+  double rot;
   int font_scale;
   char fill_style_str[32];
   char stroke_style_str[32];
@@ -165,6 +168,22 @@ struct capy_js_canvas {
   size_t save_depth;
   uint32_t pixels[CAPY_JS_CANVAS_MAX_W * CAPY_JS_CANVAS_MAX_H];
 };
+
+/* Standalone Canvas 2D helpers shared with CapyJS 2.0 (zero VM dependency). */
+void capy_js_canvas2d_init(struct capy_js_canvas *cv, size_t dom_node,
+                           uint32_t w, uint32_t h);
+void capy_js_canvas2d_set_prop(struct capy_js_canvas *cv, const char *prop,
+                               size_t prop_len, const char *sval, size_t slen,
+                               double nval);
+double capy_js_canvas2d_measure_text(const struct capy_js_canvas *cv,
+                                     const char *s, size_t len);
+void capy_js_canvas2d_op(struct capy_js_canvas *cv, const char *method,
+                         size_t method_len, const double *nums, size_t ncount,
+                         const char *text, size_t tlen);
+void capy_js_canvas2d_draw_pixels(struct capy_js_canvas *cv,
+                                  const uint32_t *src, uint32_t sw, uint32_t sh,
+                                  int32_t dx, int32_t dy, int32_t dw,
+                                  int32_t dh);
 
 enum capy_js_val_kind {
   CAPY_JSV_UNDEFINED = 0,

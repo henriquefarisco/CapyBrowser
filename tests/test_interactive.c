@@ -37,12 +37,12 @@ static void test_meta_refresh(struct capy_test_ctx *ctx) {
   {
     static const char h[] =
         "<html><head><meta http-equiv=\"refresh\" "
-        "content=\"0;url=https://www.google.com/search?q=capy\"></head></html>";
+        "content=\"0;url=https://example.com/search?q=capy\"></head></html>";
     capy_html_parse(h, sizeof(h) - 1u, &g_doc);
     check(ctx, "meta refresh basic parsed",
           capy_dom_find_meta_refresh(&g_doc, &delay, url, sizeof(url)) == 1 &&
               delay == 0u &&
-              strcmp(url, "https://www.google.com/search?q=capy") == 0);
+              strcmp(url, "https://example.com/search?q=capy") == 0);
   }
 
   /* Case-insensitive, quoted, entities, relative URL */
@@ -104,14 +104,14 @@ static void test_meta_refresh(struct capy_test_ctx *ctx) {
 }
 
 static void test_forms_and_interactive_displaylist(struct capy_test_ctx *ctx) {
-  static const char google_html[] =
+  static const char form_html[] =
       "<!doctype html><html><body>"
       "<form id=\"sf\" action=\"/search\" method=\"GET\">"
       "<input id=\"qbox\" type=\"search\" name=\"q\" placeholder=\"Pesquisar\" value=\"CapyOS\">"
       "<input type=\"hidden\" name=\"hl\" value=\"pt-BR\">"
       "<input type=\"checkbox\" name=\"safe\" checked>"
       "<input type=\"checkbox\" name=\"off\" value=\"1\">"
-      "<input type=\"submit\" name=\"btnK\" value=\"Pesquisa Google\">"
+      "<input type=\"submit\" name=\"btnK\" value=\"Search Web\">"
       "<button id=\"btn\" type=\"submit\">Go</button>"
       "</form>"
       "<form id=\"pf\" action=\"/login\" method=\"POST\">"
@@ -132,8 +132,8 @@ static void test_forms_and_interactive_displaylist(struct capy_test_ctx *ctx) {
   int seen_btn_sub = 0, seen_btn_tag = 0, seen_canvas = 0, seen_hr = 0, seen_dl = 0;
 
   check(ctx, "interactive page_render ok",
-        capy_page_render(google_html, sizeof(google_html) - 1u, NULL, 0u,
-                         "https://www.google.com/", 80, &g_page) == CAPY_PAGE_OK);
+        capy_page_render(form_html, sizeof(form_html) - 1u, NULL, 0u,
+                         "https://example.com/", 80, &g_page) == CAPY_PAGE_OK);
 
   /* Display list verification */
   for (i = 0; i < g_page.display_list.node_count; i++) {
@@ -146,9 +146,9 @@ static void test_forms_and_interactive_displaylist(struct capy_test_ctx *ctx) {
                   memcmp(g_page.display_list.strings + n->label_off, "Pesquisar", 9u) == 0 &&
                   n->text_len == 6u &&
                   memcmp(g_page.display_list.strings + n->text_off, "CapyOS", 6u) == 0 &&
-                  n->url_len == strlen("https://www.google.com/search") &&
+                  n->url_len == strlen("https://example.com/search") &&
                   memcmp(g_page.display_list.strings + n->url_off,
-                         "https://www.google.com/search", n->url_len) == 0);
+                         "https://example.com/search", n->url_len) == 0);
       } else if (n->media_flags & CAPY_DL_INPUT_HIDDEN) {
         seen_hidden = 1;
         check(ctx, "hidden input takes 0 height", n->height == 0L);
@@ -167,8 +167,8 @@ static void test_forms_and_interactive_displaylist(struct capy_test_ctx *ctx) {
                   n->height == 3L);
       }
     } else if (n->kind == CAPY_DL_BUTTON) {
-      if (n->text_len == strlen("Pesquisa Google") &&
-          memcmp(g_page.display_list.strings + n->text_off, "Pesquisa Google",
+      if (n->text_len == strlen("Search Web") &&
+          memcmp(g_page.display_list.strings + n->text_off, "Search Web",
                  n->text_len) == 0) {
         seen_btn_sub = 1;
         check(ctx, "submit input button has submit flag + action",
@@ -208,11 +208,11 @@ static void test_forms_and_interactive_displaylist(struct capy_test_ctx *ctx) {
     ff[i].name = g_form.fields[i].name;
     ff[i].value = g_form.fields[i].value;
   }
-  check(ctx, "GET capy_form_submit builds Google search URL",
-        capy_form_submit(CAPY_FORM_GET, g_form.action, "https://www.google.com/",
+  check(ctx, "GET capy_form_submit builds search URL",
+        capy_form_submit(CAPY_FORM_GET, g_form.action, "https://example.com/",
                          ff, g_form.field_count, &req) == CAPY_FORM_OK &&
             strcmp(req.url,
-                   "https://www.google.com/search?q=CapyOS&hl=pt-BR&safe=on") == 0);
+                   "https://example.com/search?q=CapyOS&hl=pt-BR&safe=on") == 0);
 
   /* Form collection -> capy_form_submit (POST) */
   pw_idx = capy_dom_find_by_id(&g_page.dom, "pw", 2u);
@@ -224,9 +224,9 @@ static void test_forms_and_interactive_displaylist(struct capy_test_ctx *ctx) {
     ff[i].value = g_form.fields[i].value;
   }
   check(ctx, "POST capy_form_submit encodes body",
-        capy_form_submit(CAPY_FORM_POST, g_form.action, "https://www.google.com/",
+        capy_form_submit(CAPY_FORM_POST, g_form.action, "https://example.com/",
                          ff, g_form.field_count, &req) == CAPY_FORM_OK &&
-            strcmp(req.url, "https://www.google.com/login") == 0 &&
+            strcmp(req.url, "https://example.com/login") == 0 &&
             strcmp(req.body, "pw=s3cr3t&bio=Hello+bio&lang=pt") == 0);
 }
 

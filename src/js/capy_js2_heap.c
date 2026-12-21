@@ -86,6 +86,10 @@ static void j2_gc_mark_val(struct j2_val v) {
   }
 }
 
+static size_t j2_typed_stride(int elem_kind) {
+  return elem_kind == 5 ? 4u : (size_t)(elem_kind > 0 ? elem_kind : 1);
+}
+
 static void j2_gc_mark_obj(struct j2_gc_hdr *h) {
   size_t i;
   if (!h || h->marked) return;
@@ -94,6 +98,7 @@ static void j2_gc_mark_obj(struct j2_gc_hdr *h) {
   case J2_OBJ: {
     struct j2_obj *o = (struct j2_obj *)h;
     if (o->proto) j2_gc_mark_obj(&o->proto->hdr);
+    if (o->backing) j2_gc_mark_obj(&o->backing->hdr);
     for (i = 0u; i < o->cap; ++i) {
       if (o->props[i].used) {
         if (o->props[i].key) j2_gc_mark_obj(&o->props[i].key->hdr);
@@ -204,7 +209,7 @@ static void j2_gc_free_one(struct j2_vm *vm, struct j2_gc_hdr *h) {
   }
   case J2_TYPED: {
     struct j2_typed *t = (struct j2_typed *)h;
-    if (t->bytes) j2_raw_free(vm, t->bytes, t->len * (size_t)t->elem_kind);
+    if (t->bytes) j2_raw_free(vm, t->bytes, t->len * j2_typed_stride(t->elem_kind));
     break;
   }
   default:
@@ -246,6 +251,8 @@ void j2_gc(struct j2_vm *vm) {
     if (vm->rafs[i].active) j2_gc_mark_val(vm->rafs[i].fn);
   for (i = 0u; i < 64u; ++i)
     if (vm->listeners[i].active) j2_gc_mark_val(vm->listeners[i].fn);
+  for (i = 0u; i < 16u; ++i)
+    if (vm->observers[i].active) j2_gc_mark_val(vm->observers[i].cb);
   for (i = vm->mtask_head; i != vm->mtask_tail; i = (i + 1u) & 127u) {
     j2_gc_mark_val(vm->mtasks[i].fn);
     j2_gc_mark_val(vm->mtasks[i].arg);
@@ -356,7 +363,7 @@ struct j2_typed *j2_typed_new(struct j2_vm *vm, int elem_kind, size_t len) {
   if (!t) return NULL;
   t->elem_kind = elem_kind;
   t->len = len;
-  if (len > 0u) t->bytes = (uint8_t *)j2_raw_alloc(vm, len * (size_t)elem_kind);
+  if (len > 0u) t->bytes = (uint8_t *)j2_raw_alloc(vm, len * j2_typed_stride(elem_kind));
   return t;
 }
 
@@ -638,6 +645,7 @@ int j2_strict_eq(struct j2_val a, struct j2_val b) {
     return memcmp(sa->data, sb->data, sa->len) == 0;
   }
   case J2_NATFN: return a.u.nat.id == b.u.nat.id && a.u.nat.aux == b.u.nat.aux;
+  case J2_SYMBOL: return a.u.dom_node == b.u.dom_node;
   default: return a.u.ptr == b.u.ptr;
   }
 }

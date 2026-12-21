@@ -94,5 +94,113 @@ int main(void) {
   /* Flex space-between places second card on the far right, NOT stacked below. */
   CAPY_TEST_CHECK(&ctx, card0_x >= 0 && card1_x > card0_x + 500);
 
+  /* Step 3: <noscript> hidden, // protocol-relative, srcset, <picture>, <video><source>. */
+  {
+    static const char *s3 =
+        "<html><body>"
+        "<noscript><p id=\"ns\">hidden</p></noscript>"
+        "<img id=\"i1\" src=\"//cdn.example/logo@2x.svg\">"
+        "<img id=\"i2\" srcset=\"/a-1x.png 1x, /a-2x.png 2x\">"
+        "<picture><source srcset=\"/pic.webp 1x, /pic2.webp 2x\"><img alt=\"p\"></picture>"
+        "<video><source src=\"/bad.ogv\" type=\"video/ogg\">"
+        "<source src=\"/clip.mp4\" type=\"video/mp4\"></video>"
+        "</body></html>";
+    int saw_ns = 0, saw_i1 = 0, saw_i2 = 0, saw_pic = 0, saw_vid = 0;
+    CAPY_TEST_CHECK(&ctx, capy_html_parse(s3, strlen(s3), &g_dom) == CAPY_DOM_OK);
+    capy_style_sheet_init(&g_sheet, 1024u, 640u, 0);
+    CAPY_TEST_CHECK(&ctx, capy_style_compute(&g_dom, &g_sheet, &g_tree) == 0);
+    CAPY_TEST_CHECK(&ctx, capy_layout_px(&g_dom, &g_tree, "https://test.local/app/",
+                                         1024, 640, mock_measure, NULL, &g_dl) == 0);
+    for (i = 0u; i < g_dl.node_count; ++i) {
+      const struct capy_dl_px_node *n = &g_dl.nodes[i];
+      const char *u = g_dl.strings + n->url_off;
+      if (n->kind == CAPY_DL_PX_TEXT && n->text_len == 6u &&
+          memcmp(g_dl.strings + n->text_off, "hidden", 6u) == 0) saw_ns = 1;
+      if (n->kind == CAPY_DL_PX_IMAGE &&
+          n->url_len == strlen("https://cdn.example/logo@2x.svg") &&
+          memcmp(u, "https://cdn.example/logo@2x.svg", n->url_len) == 0) saw_i1 = 1;
+      if (n->kind == CAPY_DL_PX_IMAGE &&
+          n->url_len == strlen("https://test.local/a-1x.png") &&
+          memcmp(u, "https://test.local/a-1x.png", n->url_len) == 0) saw_i2 = 1;
+      if (n->kind == CAPY_DL_PX_IMAGE &&
+          n->url_len == strlen("https://test.local/pic.webp") &&
+          memcmp(u, "https://test.local/pic.webp", n->url_len) == 0) saw_pic = 1;
+      if (n->kind == CAPY_DL_PX_VIDEO &&
+          n->url_len == strlen("https://test.local/clip.mp4") &&
+          memcmp(u, "https://test.local/clip.mp4", n->url_len) == 0) saw_vid = 1;
+    }
+    CAPY_TEST_CHECK(&ctx, !saw_ns);
+    CAPY_TEST_CHECK(&ctx, saw_i1);
+    CAPY_TEST_CHECK(&ctx, saw_i2);
+    CAPY_TEST_CHECK(&ctx, saw_pic);
+    CAPY_TEST_CHECK(&ctx, saw_vid);
+  }
+
+  /* Step 4: background-image, calc(), :empty, :nth-child(2n+1), abs/z-index,
+   * overflow clip, margin-left:auto, inline flow, grid auto-fit+span, table colspan. */
+  {
+    static const char *s4_html =
+        "<html><body>"
+        "<div class=\"rel\"><div class=\"abs\">top</div></div>"
+        "<div class=\"hero\">bg</div>"
+        "<div class=\"calcbox\">c</div>"
+        "<div class=\"clip\"><p>clipped</p></div>"
+        "<div class=\"right\">r</div>"
+        "<div class=\"emp\"></div>"
+        "<ul class=\"lst\"><li>1</li><li>2</li><li>3</li></ul>"
+        "<p class=\"inl\"><span>Hello</span> <b>World</b></p>"
+        "<div class=\"grd\"><div class=\"sp2\">A</div><div>B</div><div>C</div></div>"
+        "<table><tr><td colspan=\"2\">Wide</td></tr><tr><td>L</td><td>R</td></tr></table>"
+        "</body></html>";
+    static const char *s4_css =
+        ".rel{position:relative;width:400px;height:100px;}"
+        ".abs{position:absolute;right:10px;bottom:5px;width:80px;height:20px;z-index:5;}"
+        ".hero{background-image:url(/banner.webp);background-size:cover;width:200px;height:100px;}"
+        ".calcbox{width:calc(100px + 50px);}"
+        ".clip{overflow:hidden;height:20px;width:100px;}"
+        ".right{width:100px;margin-left:auto;}"
+        ".grd{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;}"
+        ".sp2{grid-column:span 2;}";
+    size_t abs_n, hero_n, calc_n, emp_n, li_odd[4], sp2_n;
+    int saw_bg = 0, saw_clip = 0, saw_z = 0, abs_x = -1, right_x = -1;
+    int32_t hello_y = -1, world_y = -1, world_x = -1, hello_x = -1;
+    CAPY_TEST_CHECK(&ctx, capy_html_parse(s4_html, strlen(s4_html), &g_dom) == CAPY_DOM_OK);
+    capy_style_sheet_init(&g_sheet, 1000u, 600u, 0);
+    CAPY_TEST_CHECK(&ctx, capy_style_parse(&g_sheet, s4_css, strlen(s4_css)) == 1);
+    CAPY_TEST_CHECK(&ctx, capy_style_compute(&g_dom, &g_sheet, &g_tree) == 0);
+    abs_n = capy_style_query_one(&g_dom, g_dom.root, ".abs", 4u);
+    hero_n = capy_style_query_one(&g_dom, g_dom.root, ".hero", 5u);
+    calc_n = capy_style_query_one(&g_dom, g_dom.root, ".calcbox", 8u);
+    emp_n = capy_style_query_one(&g_dom, g_dom.root, ".emp:empty", 10u);
+    sp2_n = capy_style_query_one(&g_dom, g_dom.root, ".sp2", 4u);
+    CAPY_TEST_CHECK(&ctx, emp_n != CAPY_DOM_NONE);
+    CAPY_TEST_CHECK(&ctx, capy_style_query_all(&g_dom, g_dom.root, ".lst li:nth-child(2n+1)", 23u, li_odd, 4u) == 2u);
+    CAPY_TEST_CHECK(&ctx, calc_n != CAPY_DOM_NONE && g_tree.styles[calc_n].width.value == 15000);
+    CAPY_TEST_CHECK(&ctx, hero_n != CAPY_DOM_NONE && g_tree.styles[hero_n].bg_image_idx == 1u &&
+                    g_tree.styles[hero_n].bg_image_size == 1u);
+    CAPY_TEST_CHECK(&ctx, sp2_n != CAPY_DOM_NONE && g_tree.styles[sp2_n].grid_col_span == 2u);
+    CAPY_TEST_CHECK(&ctx, capy_layout_px(&g_dom, &g_tree, "https://test.local/",
+                                         1000, 600, mock_measure, NULL, &g_dl) == 0);
+    for (i = 0u; i < g_dl.node_count; ++i) {
+      const struct capy_dl_px_node *n = &g_dl.nodes[i];
+      if (n->kind == CAPY_DL_PX_RECT && n->bg_image_len > 0u) saw_bg = 1;
+      if (n->has_clip) saw_clip = 1;
+      if (n->z_index == 5) saw_z = 1;
+      if (n->kind == CAPY_DL_PX_TEXT && n->text_len == 3u &&
+          memcmp(g_dl.strings + n->text_off, "top", 3u) == 0) abs_x = n->x;
+      if (n->kind == CAPY_DL_PX_TEXT && n->text_len == 1u &&
+          g_dl.strings[n->text_off] == 'r') right_x = n->x;
+      if (n->kind == CAPY_DL_PX_TEXT && n->text_len == 5u &&
+          memcmp(g_dl.strings + n->text_off, "Hello", 5u) == 0) { hello_x = n->x; hello_y = n->y; }
+      if (n->kind == CAPY_DL_PX_TEXT && n->text_len == 5u &&
+          memcmp(g_dl.strings + n->text_off, "World", 5u) == 0) { world_x = n->x; world_y = n->y; }
+    }
+    (void)abs_n;
+    CAPY_TEST_CHECK(&ctx, saw_bg && saw_clip && saw_z);
+    CAPY_TEST_CHECK(&ctx, abs_x > 250);
+    CAPY_TEST_CHECK(&ctx, right_x > 800);
+    CAPY_TEST_CHECK(&ctx, hello_y >= 0 && world_y == hello_y && world_x > hello_x);
+  }
+
   return capy_test_report(&ctx, "style_px");
 }

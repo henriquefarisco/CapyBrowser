@@ -15,8 +15,8 @@
 #include "css_style.h"
 #include "dom.h"
 
-#define CAPY_DL_PX_MAX_NODES 6144u
-#define CAPY_DL_PX_STRING_ARENA 131072u
+#define CAPY_DL_PX_MAX_NODES 16384u
+#define CAPY_DL_PX_STRING_ARENA 524288u
 #define CAPY_DL_PX_MAX_DEPTH 96u
 
 enum capy_dl_px_kind {
@@ -43,9 +43,15 @@ struct capy_dl_px_node {
   size_t label_off, label_len;
   size_t poster_off, poster_len;
   size_t audio_off, audio_len;
+  size_t bg_image_off, bg_image_len;
+  uint8_t bg_image_size; /* 0 = stretch, 1 = cover, 2 = contain */
+  int32_t clip_x, clip_y, clip_w, clip_h;
+  int has_clip;
+  int32_t z_index;
 
   /* Paint */
-  uint32_t color;        /* fg for TEXT, fill for RECT */
+  uint32_t color;        /* fg for TEXT, fill for RECT/BUTTON/INPUT */
+  uint32_t fg_color;     /* optional fg override for BUTTON/INPUT (0 = auto) */
   uint32_t border_color;
   int32_t border_w[4];   /* top, right, bottom, left */
   int32_t radius;
@@ -87,7 +93,19 @@ typedef uint32_t (*capy_measure_text_fn)(const char *text, size_t len,
                                          uint32_t font_size, int bold,
                                          void *ctx);
 
+/* Optional natural-image-size lookup for <img> without explicit width/height.
+ * Returns 1 and fills *w and *h if already decoded, 0 otherwise. */
+typedef int (*capy_image_size_fn)(void *ctx, const char *src, size_t src_len,
+                                  uint32_t *w, uint32_t *h);
+
 /* Lay out DOM + computed styles into pixel display list `out`. */
+int capy_layout_px_ex(const struct capy_dom_doc *dom,
+                      const struct capy_style_tree *styles,
+                      const char *base_url, int32_t viewport_w,
+                      int32_t viewport_h, capy_measure_text_fn measure_fn,
+                      void *measure_ctx, capy_image_size_fn img_size_fn,
+                      void *img_size_ctx, struct capy_dl_px *out);
+
 int capy_layout_px(const struct capy_dom_doc *dom,
                    const struct capy_style_tree *styles, const char *base_url,
                    int32_t viewport_w, int32_t viewport_h,

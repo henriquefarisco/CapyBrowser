@@ -2,24 +2,24 @@
  * capy-browser-core: CSS3 stylesheet parser, cascade, custom variables,
  * @media evaluator, UA stylesheet, and full selector matcher.
  */
-#include "css_style.h"
+#include "css_style_internal.h"
 
 #include <string.h>
 
-static char cs_lower(char c) {
+char cs_lower(char c) {
   return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
 
-static int cs_is_space(char c) {
+int cs_is_space(char c) {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
 }
 
-static int cs_is_ident(char c) {
+int cs_is_ident(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
          (c >= '0' && c <= '9') || c == '-' || c == '_';
 }
 
-static int cs_eq_ci(const char *a, size_t alen, const char *lit) {
+int cs_eq_ci(const char *a, size_t alen, const char *lit) {
   size_t i;
   for (i = 0u; i < alen; ++i) {
     if (lit[i] == '\0' || cs_lower(a[i]) != cs_lower(lit[i])) return 0;
@@ -27,12 +27,12 @@ static int cs_eq_ci(const char *a, size_t alen, const char *lit) {
   return lit[alen] == '\0';
 }
 
-static int cs_eq_exact(const char *a, size_t alen, const char *b, size_t blen) {
+int cs_eq_exact(const char *a, size_t alen, const char *b, size_t blen) {
   return alen == blen && (alen == 0u || memcmp(a, b, alen) == 0);
 }
 
-static const char *cs_find_substr(const char *hay, size_t hlen,
-                                  const char *needle) {
+const char *cs_find_substr(const char *hay, size_t hlen,
+                           const char *needle) {
   size_t nlen = strlen(needle), i, j;
   if (!hay || nlen == 0u || nlen > hlen) return NULL;
   for (i = 0u; i + nlen <= hlen; ++i) {
@@ -43,7 +43,7 @@ static const char *cs_find_substr(const char *hay, size_t hlen,
   return NULL;
 }
 
-static void cs_trim(const char **p, size_t *n) {
+void cs_trim(const char **p, size_t *n) {
   const char *s = *p;
   size_t len = *n;
   while (len > 0u && cs_is_space(s[0])) { s++; len--; }
@@ -73,7 +73,7 @@ static int cs_intern(struct capy_style_sheet *sh, const char *src, size_t len,
   return (*len_out > 0u) || (len == 0u);
 }
 
-static int cs_parse_int(const char *s, size_t len, size_t *pos, int32_t *out) {
+int cs_parse_int(const char *s, size_t len, size_t *pos, int32_t *out) {
   size_t i = *pos;
   int32_t sign = 1, val = 0;
   int any = 0;
@@ -92,8 +92,7 @@ static int cs_parse_int(const char *s, size_t len, size_t *pos, int32_t *out) {
 }
 
 /* Parse decimal fixed-point * 100. */
-static int cs_parse_fp100(const char *s, size_t len, size_t *pos,
-                          int32_t *out) {
+int cs_parse_fp100(const char *s, size_t len, size_t *pos, int32_t *out) {
   size_t i = *pos;
   int32_t sign = 1, ip = 0, fp = 0, scale = 10;
   int any = 0;
@@ -205,6 +204,50 @@ int capy_style_parse_color(const char *s, size_t len, uint32_t *argb_out) {
   return 0;
 }
 
+static int cs_parse_calc_term(const char *s, size_t len, size_t *pos,
+                              uint32_t base_fs, uint32_t vp_w, uint32_t vp_h,
+                              int32_t *out_fp100) {
+  int32_t v = 0;
+  size_t p = *pos, us, ue;
+  while (p < len && cs_is_space(s[p])) p++;
+  if (p < len && s[p] == '(') {
+    int32_t lhs = 0;
+    p++;
+    if (!cs_parse_calc_term(s, len, &p, base_fs, vp_w, vp_h, &lhs)) return 0;
+    while (p < len) {
+      char op;
+      int32_t rhs = 0;
+      while (p < len && cs_is_space(s[p])) p++;
+      if (p >= len || s[p] == ')') { if (p < len) p++; break; }
+      op = s[p++];
+      if (!cs_parse_calc_term(s, len, &p, base_fs, vp_w, vp_h, &rhs)) break;
+      if (op == '+') lhs += rhs;
+      else if (op == '-') lhs -= rhs;
+      else if (op == '*') lhs = (int32_t)(((int64_t)lhs * rhs) / 100);
+      else if (op == '/' && rhs != 0) lhs = (int32_t)(((int64_t)lhs * 100) / rhs);
+    }
+    *pos = p;
+    *out_fp100 = lhs;
+    return 1;
+  }
+  if (!cs_parse_fp100(s, len, &p, &v)) return 0;
+  us = p;
+  while (p < len && ((s[p] >= 'a' && s[p] <= 'z') ||
+                     (s[p] >= 'A' && s[p] <= 'Z') || s[p] == '%'))
+    p++;
+  ue = p;
+  if (ue > us) {
+    if (cs_eq_ci(s + us, ue - us, "%")) v = (int32_t)(((int64_t)v * (int32_t)vp_w) / 100);
+    else if (cs_eq_ci(s + us, ue - us, "em")) v = v * (int32_t)(base_fs ? base_fs : 14u);
+    else if (cs_eq_ci(s + us, ue - us, "rem")) v = v * 14;
+    else if (cs_eq_ci(s + us, ue - us, "vw")) v = (v * (int32_t)vp_w) / 100;
+    else if (cs_eq_ci(s + us, ue - us, "vh")) v = (v * (int32_t)vp_h) / 100;
+  }
+  *pos = p;
+  *out_fp100 = v;
+  return 1;
+}
+
 static int cs_parse_len(const char *s, size_t len, uint32_t base_fs,
                         uint32_t vp_w, uint32_t vp_h, struct capy_len *out) {
   size_t p = 0u;
@@ -213,6 +256,15 @@ static int cs_parse_len(const char *s, size_t len, uint32_t base_fs,
   if (len == 0u) return 0;
   if (cs_eq_ci(s, len, "auto")) { out->unit = CAPY_LEN_AUTO; out->value = 0; return 1; }
   if (cs_eq_ci(s, len, "none")) { out->unit = CAPY_LEN_NONE; out->value = 0; return 1; }
+  if (len >= 6u && cs_eq_ci(s, 5u, "calc(")) {
+    size_t cp = 4u;
+    if (cs_parse_calc_term(s, len, &cp, base_fs, vp_w, vp_h, &v)) {
+      out->unit = CAPY_LEN_PX;
+      out->value = v;
+      return 1;
+    }
+    return 0;
+  }
   if (!cs_parse_fp100(s, len, &p, &v)) return 0;
   while (p < len && cs_is_space(s[p])) p++;
   if (p == len || cs_eq_ci(s + p, len - p, "px")) {
@@ -259,372 +311,7 @@ static int32_t cs_len_to_px(struct capy_len l) {
   return (l.unit == CAPY_LEN_PX) ? (l.value / 100) : 0;
 }
 
-/* ---- CSS3 selector matching -------------------------------------------- */
-
-static int cs_match_attr(const struct capy_dom_doc *dom,
-                         const struct capy_dom_node *nd,
-                         const char *expr, size_t elen) {
-  size_t i = 0u, ns, ne, vs, ve;
-  char op = 0;
-  cs_trim(&expr, &elen);
-  ns = i;
-  while (i < elen && cs_is_ident(expr[i])) i++;
-  ne = i;
-  if (ne == ns) return 0;
-  while (i < elen && cs_is_space(expr[i])) i++;
-  if (i == elen) {
-    char name[48];
-    size_t k, off, vl;
-    if (ne - ns >= sizeof(name)) return 0;
-    for (k = 0u; k < ne - ns; ++k) name[k] = cs_lower(expr[ns + k]);
-    name[k] = '\0';
-    return capy_dom_find_attr(dom, nd, name, &off, &vl);
-  }
-  if (expr[i] == '=') { op = '='; i++; }
-  else if (i + 1u < elen && expr[i + 1u] == '=' &&
-           (expr[i] == '^' || expr[i] == '*' || expr[i] == '$' || expr[i] == '~')) {
-    op = expr[i];
-    i += 2u;
-  } else {
-    return 0;
-  }
-  while (i < elen && cs_is_space(expr[i])) i++;
-  if (i < elen && (expr[i] == '"' || expr[i] == '\'')) {
-    char q = expr[i++];
-    vs = i;
-    while (i < elen && expr[i] != q) i++;
-    ve = i;
-  } else {
-    vs = i;
-    while (i < elen && !cs_is_space(expr[i])) i++;
-    ve = i;
-  }
-  {
-    char name[48];
-    size_t k, off = 0u, vl = 0u;
-    const char *val;
-    size_t qlen = ve - vs;
-    if (ne - ns >= sizeof(name)) return 0;
-    for (k = 0u; k < ne - ns; ++k) name[k] = cs_lower(expr[ns + k]);
-    name[k] = '\0';
-    if (!capy_dom_find_attr(dom, nd, name, &off, &vl)) return 0;
-    val = dom->strings + off;
-    if (op == '=') return cs_eq_exact(val, vl, expr + vs, qlen);
-    if (op == '^') return vl >= qlen && memcmp(val, expr + vs, qlen) == 0;
-    if (op == '$') return vl >= qlen && memcmp(val + vl - qlen, expr + vs, qlen) == 0;
-    if (op == '*') {
-      size_t j;
-      if (qlen == 0u) return 1;
-      for (j = 0u; j + qlen <= vl; ++j) {
-        if (memcmp(val + j, expr + vs, qlen) == 0) return 1;
-      }
-      return 0;
-    }
-    if (op == '~') {
-      size_t p = 0u, st = 0u;
-      for (;;) {
-        int sp = (p >= vl) || cs_is_space(val[p]);
-        if (sp) {
-          if (p > st && cs_eq_exact(val + st, p - st, expr + vs, qlen)) return 1;
-          st = p + 1u;
-        }
-        if (p >= vl) break;
-        p++;
-      }
-      return 0;
-    }
-  }
-  return 0;
-}
-
-static size_t cs_elem_index_in_parent(const struct capy_dom_doc *dom,
-                                      size_t node_idx, size_t *total_out) {
-  const struct capy_dom_node *nd = &dom->nodes[node_idx];
-  size_t parent = nd->parent, c, pos = 0u, idx = 0u;
-  if (parent == CAPY_DOM_NONE || parent >= dom->node_count) {
-    if (total_out) *total_out = 1u;
-    return 1u;
-  }
-  c = dom->nodes[parent].first_child;
-  while (c != CAPY_DOM_NONE && c < dom->node_count) {
-    if (dom->nodes[c].type == CAPY_DOM_ELEMENT) {
-      pos++;
-      if (c == node_idx) idx = pos;
-    }
-    c = dom->nodes[c].next_sibling;
-  }
-  if (total_out) *total_out = pos;
-  return idx;
-}
-
-static int cs_match_compound(const struct capy_dom_doc *dom, size_t node_idx,
-                             const char *s, size_t len) {
-  const struct capy_dom_node *nd;
-  size_t i = 0u;
-  if (node_idx >= dom->node_count) return 0;
-  nd = &dom->nodes[node_idx];
-  if (nd->type != CAPY_DOM_ELEMENT) return 0;
-  cs_trim(&s, &len);
-  if (len == 0u) return 0;
-
-  while (i < len) {
-    char c = s[i];
-    if (c == '*') {
-      i++;
-    } else if (c == '#') {
-      size_t st = ++i, off = 0u, vl = 0u;
-      while (i < len && cs_is_ident(s[i])) i++;
-      if (i == st || !capy_dom_find_attr(dom, nd, "id", &off, &vl)) return 0;
-      if (!cs_eq_exact(dom->strings + off, vl, s + st, i - st)) return 0;
-    } else if (c == '.') {
-      size_t st = ++i, off = 0u, vl = 0u, p = 0u, ws = 0u;
-      const char *cls;
-      int found = 0;
-      while (i < len && cs_is_ident(s[i])) i++;
-      if (i == st || !capy_dom_find_attr(dom, nd, "class", &off, &vl)) return 0;
-      cls = dom->strings + off;
-      for (;;) {
-        int sp = (p >= vl) || cs_is_space(cls[p]);
-        if (sp) {
-          if (p > ws && cs_eq_exact(cls + ws, p - ws, s + st, i - st)) {
-            found = 1;
-            break;
-          }
-          ws = p + 1u;
-        }
-        if (p >= vl) break;
-        p++;
-      }
-      if (!found) return 0;
-    } else if (c == '[') {
-      size_t st = ++i;
-      while (i < len && s[i] != ']') i++;
-      if (i >= len || !cs_match_attr(dom, nd, s + st, i - st)) return 0;
-      i++;
-    } else if (c == ':') {
-      size_t st = ++i, ps = 0u, pe = 0u;
-      if (i < len && s[i] == ':') { i++; st = i; }
-      while (i < len && cs_is_ident(s[i])) i++;
-      if (i < len && s[i] == '(') {
-        int depth = 1;
-        ps = ++i;
-        while (i < len && depth > 0) {
-          if (s[i] == '(') depth++;
-          else if (s[i] == ')') depth--;
-          if (depth > 0) i++;
-        }
-        pe = i;
-        if (i < len && s[i] == ')') i++;
-      }
-      if (cs_eq_ci(s + st, (ps ? ps - 1u : i) - st, "first-child")) {
-        size_t tot = 0u;
-        if (cs_elem_index_in_parent(dom, node_idx, &tot) != 1u) return 0;
-      } else if (cs_eq_ci(s + st, (ps ? ps - 1u : i) - st, "last-child")) {
-        size_t tot = 0u;
-        if (cs_elem_index_in_parent(dom, node_idx, &tot) != tot) return 0;
-      } else if (cs_eq_ci(s + st, (ps ? ps - 1u : i) - st, "root")) {
-        if (!cs_eq_ci(nd->name, strlen(nd->name), "html")) return 0;
-      } else if (cs_eq_ci(s + st, (ps ? ps - 1u : i) - st, "not") && ps) {
-        if (cs_match_compound(dom, node_idx, s + ps, pe - ps)) return 0;
-      } else if (cs_eq_ci(s + st, (ps ? ps - 1u : i) - st, "nth-child") && ps) {
-        size_t tot = 0u, idx = cs_elem_index_in_parent(dom, node_idx, &tot);
-        const char *arg = s + ps;
-        size_t alen = pe - ps;
-        cs_trim(&arg, &alen);
-        if (cs_eq_ci(arg, alen, "odd")) { if ((idx & 1u) == 0u) return 0; }
-        else if (cs_eq_ci(arg, alen, "even")) { if ((idx & 1u) != 0u) return 0; }
-        else {
-          size_t ap = 0u;
-          int32_t n = 0;
-          if (!cs_parse_int(arg, alen, &ap, &n) || (size_t)n != idx) return 0;
-        }
-      } else {
-        /* Dynamic pseudo-classes (:hover, :focus, :before, :after) don't match static. */
-        return 0;
-      }
-    } else if (cs_is_ident(c)) {
-      size_t st = i;
-      while (i < len && cs_is_ident(s[i])) i++;
-      if (!cs_eq_ci(s + st, i - st, nd->name)) return 0;
-    } else {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-static size_t cs_prev_elem_sibling(const struct capy_dom_doc *dom,
-                                  size_t node_idx) {
-  size_t parent = dom->nodes[node_idx].parent;
-  size_t c, prev = CAPY_DOM_NONE;
-  if (parent == CAPY_DOM_NONE || parent >= dom->node_count) return CAPY_DOM_NONE;
-  c = dom->nodes[parent].first_child;
-  while (c != CAPY_DOM_NONE && c < dom->node_count) {
-    if (c == node_idx) return prev;
-    if (dom->nodes[c].type == CAPY_DOM_ELEMENT) prev = c;
-    c = dom->nodes[c].next_sibling;
-  }
-  return CAPY_DOM_NONE;
-}
-
-struct sel_part {
-  const char *ptr;
-  size_t len;
-  char comb; /* 0 = rightmost, ' ' = desc, '>' = child, '+' = adj, '~' = sib */
-};
-
-static size_t cs_split_selector(const char *sel, size_t len,
-                                struct sel_part *parts, size_t max_parts) {
-  size_t n = 0u, i = 0u;
-  char pending_comb = 0;
-  cs_trim(&sel, &len);
-  while (i < len && n < max_parts) {
-    size_t st;
-    int bracket = 0, paren = 0;
-    while (i < len && cs_is_space(sel[i])) {
-      if (pending_comb == 0 && n > 0u) pending_comb = ' ';
-      i++;
-    }
-    if (i >= len) break;
-    if (sel[i] == '>' || sel[i] == '+' || sel[i] == '~') {
-      pending_comb = sel[i++];
-      while (i < len && cs_is_space(sel[i])) i++;
-      continue;
-    }
-    st = i;
-    while (i < len) {
-      char c = sel[i];
-      if (c == '[') bracket++;
-      else if (c == ']' && bracket > 0) bracket--;
-      else if (c == '(') paren++;
-      else if (c == ')' && paren > 0) paren--;
-      else if (bracket == 0 && paren == 0 &&
-               (cs_is_space(c) || c == '>' || c == '+' || c == '~'))
-        break;
-      i++;
-    }
-    if (i > st) {
-      parts[n].ptr = sel + st;
-      parts[n].len = i - st;
-      parts[n].comb = (n == 0u) ? 0 : (pending_comb ? pending_comb : ' ');
-      n++;
-      pending_comb = 0;
-    }
-  }
-  return n;
-}
-
-static int cs_match_parts(const struct capy_dom_doc *dom, size_t node_idx,
-                          const struct sel_part *parts, int idx) {
-  char comb;
-  if (idx < 0) return 1;
-  if (!cs_match_compound(dom, node_idx, parts[idx].ptr, parts[idx].len))
-    return 0;
-  if (idx == 0) return 1;
-  comb = parts[idx].comb;
-  if (comb == '>') {
-    size_t p = dom->nodes[node_idx].parent;
-    if (p == CAPY_DOM_NONE || dom->nodes[p].type != CAPY_DOM_ELEMENT) return 0;
-    return cs_match_parts(dom, p, parts, idx - 1);
-  }
-  if (comb == ' ') {
-    size_t p = dom->nodes[node_idx].parent;
-    while (p != CAPY_DOM_NONE && p < dom->node_count) {
-      if (dom->nodes[p].type == CAPY_DOM_ELEMENT &&
-          cs_match_parts(dom, p, parts, idx - 1))
-        return 1;
-      p = dom->nodes[p].parent;
-    }
-    return 0;
-  }
-  if (comb == '+') {
-    size_t prev = cs_prev_elem_sibling(dom, node_idx);
-    if (prev == CAPY_DOM_NONE) return 0;
-    return cs_match_parts(dom, prev, parts, idx - 1);
-  }
-  if (comb == '~') {
-    size_t prev = cs_prev_elem_sibling(dom, node_idx);
-    while (prev != CAPY_DOM_NONE) {
-      if (cs_match_parts(dom, prev, parts, idx - 1)) return 1;
-      prev = cs_prev_elem_sibling(dom, prev);
-    }
-    return 0;
-  }
-  return 0;
-}
-
-int capy_style_match_selector(const struct capy_dom_doc *dom, size_t node_idx,
-                              const char *sel, size_t sel_len) {
-  size_t st = 0u, i;
-  if (!dom || !sel || sel_len == 0u || node_idx >= dom->node_count) return 0;
-  if (dom->nodes[node_idx].type != CAPY_DOM_ELEMENT) return 0;
-  for (i = 0u; i <= sel_len; ++i) {
-    if (i == sel_len || sel[i] == ',') {
-      struct sel_part parts[CAPY_STYLE_MAX_SEL_PARTS];
-      size_t n = cs_split_selector(sel + st, i - st, parts,
-                                   CAPY_STYLE_MAX_SEL_PARTS);
-      if (n > 0u && cs_match_parts(dom, node_idx, parts, (int)n - 1)) return 1;
-      st = i + 1u;
-    }
-  }
-  return 0;
-}
-
-static void cs_query_walk(const struct capy_dom_doc *dom, size_t idx,
-                          const char *sel, size_t sel_len, size_t *out,
-                          size_t max_out, size_t *count, int skip_self) {
-  size_t c;
-  if (idx >= dom->node_count || *count >= max_out) return;
-  if (!skip_self && dom->nodes[idx].type == CAPY_DOM_ELEMENT &&
-      capy_style_match_selector(dom, idx, sel, sel_len)) {
-    out[(*count)++] = idx;
-    if (*count >= max_out) return;
-  }
-  c = dom->nodes[idx].first_child;
-  while (c != CAPY_DOM_NONE && c < dom->node_count && *count < max_out) {
-    cs_query_walk(dom, c, sel, sel_len, out, max_out, count, 0);
-    c = dom->nodes[c].next_sibling;
-  }
-}
-
-size_t capy_style_query_all(const struct capy_dom_doc *dom, size_t scope_root,
-                            const char *sel, size_t sel_len, size_t *out_nodes,
-                            size_t max_out) {
-  size_t cnt = 0u;
-  if (!dom || !sel || !out_nodes || max_out == 0u || dom->node_count == 0u)
-    return 0u;
-  if (scope_root == CAPY_DOM_NONE) scope_root = dom->root;
-  cs_query_walk(dom, scope_root, sel, sel_len, out_nodes, max_out, &cnt, 1);
-  return cnt;
-}
-
-size_t capy_style_query_one(const struct capy_dom_doc *dom, size_t scope_root,
-                            const char *sel, size_t sel_len) {
-  size_t hit = CAPY_DOM_NONE;
-  if (capy_style_query_all(dom, scope_root, sel, sel_len, &hit, 1u) > 0u)
-    return hit;
-  return CAPY_DOM_NONE;
-}
-
-static uint32_t cs_calc_specificity(const char *sel, size_t len) {
-  uint32_t ids = 0u, cls = 0u, tags = 0u;
-  size_t i = 0u;
-  while (i < len) {
-    char c = sel[i];
-    if (c == '#') { ids++; i++; while (i < len && cs_is_ident(sel[i])) i++; }
-    else if (c == '.') { cls++; i++; while (i < len && cs_is_ident(sel[i])) i++; }
-    else if (c == '[') { cls++; while (i < len && sel[i] != ']') i++; if (i < len) i++; }
-    else if (c == ':') {
-      cls++; i++; if (i < len && sel[i] == ':') i++;
-      while (i < len && cs_is_ident(sel[i])) i++;
-    } else if (cs_is_ident(c)) {
-      tags++; while (i < len && cs_is_ident(sel[i])) i++;
-    } else {
-      i++;
-    }
-  }
-  return ids * 10000u + cls * 100u + tags;
-}
+/* Selector matching, querySelector, and specificity live in css_style_match.c. */
 
 /* ---- @media evaluator -------------------------------------------------- */
 
@@ -682,6 +369,8 @@ void capy_style_sheet_init(struct capy_style_sheet *sheet, uint32_t vp_w,
   sheet->viewport_w = vp_w ? vp_w : 1024u;
   sheet->viewport_h = vp_h ? vp_h : 640u;
   sheet->prefers_dark = prefers_dark ? 1 : 0;
+  sheet->hover_node = CAPY_DOM_NONE;
+  sheet->focus_node = CAPY_DOM_NONE;
 }
 
 static void cs_set_var(struct capy_style_sheet *sh, const char *name,
@@ -984,10 +673,43 @@ static void cs_parse_gradient(const char *s, size_t len,
   }
 }
 
-static void cs_apply_decl(const struct capy_style_sheet *sh,
-                          struct capy_style_computed *st, const char *prop,
-                          size_t plen, const char *raw_val, size_t rlen,
-                          uint32_t vp_w, uint32_t vp_h) {
+static uint16_t cs_intern_bg_url(struct capy_style_tree *tree, const char *u,
+                                 size_t ulen) {
+  size_t i, n;
+  if (!tree || !u || ulen == 0u) return 0u;
+  n = ulen < CAPY_STYLE_BG_URL_MAX - 1u ? ulen : CAPY_STYLE_BG_URL_MAX - 1u;
+  for (i = 0u; i < tree->bg_url_count; ++i) {
+    if (strlen(tree->bg_urls[i]) == n && memcmp(tree->bg_urls[i], u, n) == 0)
+      return (uint16_t)(i + 1u);
+  }
+  if (tree->bg_url_count >= CAPY_STYLE_MAX_BG_URLS) return 0u;
+  i = tree->bg_url_count++;
+  memcpy(tree->bg_urls[i], u, n);
+  tree->bg_urls[i][n] = '\0';
+  return (uint16_t)(i + 1u);
+}
+
+static int cs_extract_url(const char *val, size_t vlen, const char **out_p,
+                          size_t *out_len) {
+  const char *u = cs_find_substr(val, vlen, "url(");
+  size_t rem, s = 4u, e;
+  if (!u) return 0;
+  rem = vlen - (size_t)(u - val);
+  while (s < rem && (cs_is_space(u[s]) || u[s] == '"' || u[s] == '\'')) s++;
+  e = s;
+  while (e < rem && u[e] != ')' && u[e] != '"' && u[e] != '\'') e++;
+  while (e > s && cs_is_space(u[e - 1u])) e--;
+  if (e <= s) return 0;
+  *out_p = u + s;
+  *out_len = e - s;
+  return 1;
+}
+
+static void cs_apply_decl_ex(const struct capy_style_sheet *sh,
+                             struct capy_style_tree *tree,
+                             struct capy_style_computed *st, const char *prop,
+                             size_t plen, const char *raw_val, size_t rlen,
+                             uint32_t vp_w, uint32_t vp_h) {
   char vbuf[256];
   const char *val = raw_val;
   size_t vlen = rlen;
@@ -1021,22 +743,36 @@ static void cs_apply_decl(const struct capy_style_sheet *sh,
     st->border_box = cs_eq_ci(val, vlen, "border-box");
   } else if (cs_eq_ci(prop, plen, "visibility")) {
     st->visibility_hidden = cs_eq_ci(val, vlen, "hidden");
-  } else if (cs_eq_ci(prop, plen, "overflow")) {
-    st->overflow_hidden = cs_eq_ci(val, vlen, "hidden");
+  } else if (cs_eq_ci(prop, plen, "overflow") ||
+             cs_eq_ci(prop, plen, "overflow-x") ||
+             cs_eq_ci(prop, plen, "overflow-y")) {
+    st->overflow_hidden = cs_eq_ci(val, vlen, "hidden") ||
+                          cs_eq_ci(val, vlen, "auto") ||
+                          cs_eq_ci(val, vlen, "scroll");
   } else if (cs_eq_ci(prop, plen, "color")) {
     if (capy_style_parse_color(val, vlen, &col)) st->color = col;
   } else if (cs_eq_ci(prop, plen, "background-color")) {
     if (capy_style_parse_color(val, vlen, &col)) { st->bg_color = col; st->has_gradient = 0; }
+  } else if (cs_eq_ci(prop, plen, "background-size")) {
+    if (cs_find_substr(val, vlen, "cover") != NULL) st->bg_image_size = 1u;
+    else if (cs_find_substr(val, vlen, "contain") != NULL) st->bg_image_size = 2u;
+    else st->bg_image_size = 0u;
   } else if (cs_eq_ci(prop, plen, "background") ||
              cs_eq_ci(prop, plen, "background-image")) {
     const char *lg = cs_find_substr(val, vlen, "linear-gradient(");
+    const char *up = NULL;
+    size_t ulen = 0u;
     if (lg != NULL) {
       cs_parse_gradient(lg, vlen - (size_t)(lg - val), st);
+    } else if (cs_extract_url(val, vlen, &up, &ulen)) {
+      if (tree) st->bg_image_idx = cs_intern_bg_url(tree, up, ulen);
+      if (capy_style_parse_color(val, (size_t)(up - val), &col)) st->bg_color = col;
     } else if (capy_style_parse_color(val, vlen, &col)) {
       st->bg_color = col;
       st->has_gradient = 0;
     } else if (cs_eq_ci(val, vlen, "none")) {
       st->bg_color = 0u;
+      st->bg_image_idx = 0u;
       st->has_gradient = 0;
     }
   } else if (cs_eq_ci(prop, plen, "margin")) {
@@ -1145,6 +881,22 @@ static void cs_apply_decl(const struct capy_style_sheet *sh,
     (void)cs_parse_len(val, vlen, st->font_size, vp_w, vp_h, &st->max_width);
   } else if (cs_eq_ci(prop, plen, "min-height")) {
     (void)cs_parse_len(val, vlen, st->font_size, vp_w, vp_h, &st->min_height);
+  } else if (cs_eq_ci(prop, plen, "max-height")) {
+    (void)cs_parse_len(val, vlen, st->font_size, vp_w, vp_h, &st->max_height);
+  } else if (cs_eq_ci(prop, plen, "inset")) {
+    const char *tp[16];
+    size_t tl[16], n = cs_split_tokens(val, vlen, tp, tl);
+    if (n == 1u && cs_parse_len(tp[0], tl[0], st->font_size, vp_w, vp_h, &lv)) {
+      st->top = st->right = st->bottom = st->left = lv;
+    } else if (n == 2u) {
+      if (cs_parse_len(tp[0], tl[0], st->font_size, vp_w, vp_h, &lv)) st->top = st->bottom = lv;
+      if (cs_parse_len(tp[1], tl[1], st->font_size, vp_w, vp_h, &lv)) st->right = st->left = lv;
+    } else if (n >= 4u) {
+      (void)cs_parse_len(tp[0], tl[0], st->font_size, vp_w, vp_h, &st->top);
+      (void)cs_parse_len(tp[1], tl[1], st->font_size, vp_w, vp_h, &st->right);
+      (void)cs_parse_len(tp[2], tl[2], st->font_size, vp_w, vp_h, &st->bottom);
+      (void)cs_parse_len(tp[3], tl[3], st->font_size, vp_w, vp_h, &st->left);
+    }
   } else if (cs_eq_ci(prop, plen, "top")) {
     (void)cs_parse_len(val, vlen, st->font_size, vp_w, vp_h, &st->top);
   } else if (cs_eq_ci(prop, plen, "right")) {
@@ -1157,6 +909,8 @@ static void cs_apply_decl(const struct capy_style_sheet *sh,
     st->flex_dir = (cs_eq_ci(val, vlen, "column") || cs_eq_ci(val, vlen, "column-reverse"))
                        ? CAPY_FLEX_COLUMN
                        : CAPY_FLEX_ROW;
+    st->flex_reverse = cs_eq_ci(val, vlen, "row-reverse") ||
+                       cs_eq_ci(val, vlen, "column-reverse");
   } else if (cs_eq_ci(prop, plen, "flex-wrap")) {
     st->flex_wrap = cs_eq_ci(val, vlen, "wrap");
   } else if (cs_eq_ci(prop, plen, "justify-content")) {
@@ -1214,23 +968,62 @@ static void cs_apply_decl(const struct capy_style_sheet *sh,
   } else if (cs_eq_ci(prop, plen, "row-gap") &&
              cs_parse_len(val, vlen, st->font_size, vp_w, vp_h, &lv)) {
     st->gap_y = cs_len_to_px(lv);
+  } else if (cs_eq_ci(prop, plen, "grid-column")) {
+    const char *sp = cs_find_substr(val, vlen, "span");
+    if (sp) {
+      size_t p = (size_t)(sp - val) + 4u;
+      int32_t sn = 1;
+      if (cs_parse_int(val, vlen, &p, &sn) && sn > 0)
+        st->grid_col_span = (uint32_t)sn;
+    }
   } else if (cs_eq_ci(prop, plen, "grid-template-columns")) {
     const char *tp[16];
     size_t tl[16], n = cs_split_tokens(val, vlen, tp, tl), i;
     st->grid_cols = 0u;
+    st->grid_auto_min_px = 0u;
     for (i = 0u; i < n && st->grid_cols < CAPY_STYLE_MAX_GRID_COLS; ++i) {
       if (tl[i] > 8u && cs_eq_ci(tp[i], 7u, "repeat(")) {
         size_t p = 7u;
         int32_t rep = 1;
-        if (cs_parse_int(tp[i], tl[i], &p, &rep) && rep > 0) {
+        while (p < tl[i] && cs_is_space(tp[i][p])) p++;
+        if (p + 9u <= tl[i] && (cs_eq_ci(tp[i] + p, 9u, "auto-fill") ||
+                                cs_eq_ci(tp[i] + p, 8u, "auto-fit"))) {
+          const char *mm = cs_find_substr(tp[i] + p, tl[i] - p, "minmax(");
+          if (mm) {
+            size_t mp = 7u;
+            int32_t mpx = 0;
+            if (cs_parse_int(mm, (size_t)((tp[i] + tl[i]) - mm), &mp, &mpx) && mpx > 0)
+              st->grid_auto_min_px = (uint32_t)mpx;
+          }
+          if (st->grid_auto_min_px == 0u) st->grid_auto_min_px = 200u;
+        } else if (cs_parse_int(tp[i], tl[i], &p, &rep) && rep > 0) {
           struct capy_len col_l = {CAPY_LEN_FR, 100};
+          const char *mm;
           while (p < tl[i] && (cs_is_space(tp[i][p]) || tp[i][p] == ',')) p++;
-          if (p < tl[i])
+          mm = (p < tl[i]) ? cs_find_substr(tp[i] + p, tl[i] - p, "minmax(") : NULL;
+          if (mm) {
+            const char *cma = cs_find_substr(mm + 7u, (size_t)((tp[i] + tl[i]) - (mm + 7u)), ",");
+            if (cma) {
+              size_t rlen = (size_t)((tp[i] + tl[i]) - (cma + 1u));
+              while (rlen > 0u && (cs_is_space(cma[rlen]) || cma[rlen] == ')')) rlen--;
+              (void)cs_parse_len(cma + 1u, rlen, st->font_size, vp_w, vp_h, &col_l);
+            }
+          } else if (p < tl[i]) {
             (void)cs_parse_len(tp[i] + p, tl[i] - p - (tp[i][tl[i] - 1u] == ')' ? 1u : 0u),
                                st->font_size, vp_w, vp_h, &col_l);
+          }
           while (rep-- > 0 && st->grid_cols < CAPY_STYLE_MAX_GRID_COLS)
             st->grid_col_def[st->grid_cols++] = col_l;
         }
+      } else if (tl[i] > 8u && cs_eq_ci(tp[i], 7u, "minmax(")) {
+        const char *cma = cs_find_substr(tp[i] + 7u, tl[i] - 7u, ",");
+        struct capy_len col_l = {CAPY_LEN_FR, 100};
+        if (cma) {
+          size_t rlen = (size_t)((tp[i] + tl[i]) - (cma + 1u));
+          while (rlen > 0u && (cs_is_space(cma[rlen]) || cma[rlen] == ')')) rlen--;
+          (void)cs_parse_len(cma + 1u, rlen, st->font_size, vp_w, vp_h, &col_l);
+        }
+        st->grid_col_def[st->grid_cols++] = col_l;
       } else if (cs_parse_len(tp[i], tl[i], st->font_size, vp_w, vp_h, &lv)) {
         st->grid_col_def[st->grid_cols++] = lv;
       }
@@ -1268,6 +1061,9 @@ static void cs_apply_decl(const struct capy_style_sheet *sh,
     else if (cs_find_substr(val, vlen, "underline") != NULL) st->text_underline = 1;
   } else if (cs_eq_ci(prop, plen, "white-space")) {
     st->white_space_pre = cs_eq_ci(val, vlen, "pre") || cs_eq_ci(val, vlen, "pre-wrap");
+    st->white_space_nowrap = cs_eq_ci(val, vlen, "nowrap");
+  } else if (cs_eq_ci(prop, plen, "text-overflow")) {
+    st->text_overflow_ellipsis = cs_eq_ci(val, vlen, "ellipsis");
   } else if (cs_eq_ci(prop, plen, "list-style") ||
              cs_eq_ci(prop, plen, "list-style-type")) {
     st->list_style_none = (cs_find_substr(val, vlen, "none") != NULL);
@@ -1277,7 +1073,8 @@ static void cs_apply_decl(const struct capy_style_sheet *sh,
   }
 }
 
-void capy_style_apply_inline_str(const struct capy_style_sheet *sheet,
+static void cs_apply_inline_tree(const struct capy_style_sheet *sheet,
+                                 struct capy_style_tree *tree,
                                  struct capy_style_computed *st,
                                  const char *css_text, size_t len,
                                  uint32_t vp_w, uint32_t vp_h) {
@@ -1316,9 +1113,16 @@ void capy_style_apply_inline_str(const struct capy_style_sheet *sheet,
         cs_trim(&vp, &vl);
       }
       if (nl > 0u && vl > 0u)
-        cs_apply_decl(sheet, st, np, nl, vp, vl, vp_w, vp_h);
+        cs_apply_decl_ex(sheet, tree, st, np, nl, vp, vl, vp_w, vp_h);
     }
   }
+}
+
+void capy_style_apply_inline_str(const struct capy_style_sheet *sheet,
+                                 struct capy_style_computed *st,
+                                 const char *css_text, size_t len,
+                                 uint32_t vp_w, uint32_t vp_h) {
+  cs_apply_inline_tree(sheet, NULL, st, css_text, len, vp_w, vp_h);
 }
 
 /* ---- UA defaults + tree cascade ---------------------------------------- */
@@ -1431,8 +1235,8 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
     size_t nhits = 0u, ri, i, j;
     for (ri = 0u; ri < sh->rule_count && nhits < 64u; ++ri) {
       const struct capy_style_rule *r = &sh->rules[ri];
-      if (capy_style_match_selector(dom, idx, sh->strings + r->sel_off,
-                                    r->sel_len)) {
+      if (cs_match_selector_state(dom, idx, sh->strings + r->sel_off,
+                                  r->sel_len, sh->hover_node, sh->focus_node)) {
         hits[nhits].rule_idx = ri;
         hits[nhits].spec = r->specificity;
         hits[nhits].order = r->order;
@@ -1459,17 +1263,17 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
       for (di = 0u; di < r->decl_count; ++di) {
         const struct capy_style_decl *d = &sh->decls[r->decl_start + di];
         if (!d->important)
-          cs_apply_decl(sh, st, sh->strings + d->prop_off, d->prop_len,
-                        sh->strings + d->val_off, d->val_len,
-                        sh->viewport_w, sh->viewport_h);
+          cs_apply_decl_ex(sh, out, st, sh->strings + d->prop_off, d->prop_len,
+                           sh->strings + d->val_off, d->val_len,
+                           sh->viewport_w, sh->viewport_h);
       }
     }
     /* Inline style="" overrides author rules (normal). */
     {
       size_t off = 0u, len = 0u;
       if (capy_dom_find_attr(dom, nd, "style", &off, &len)) {
-        capy_style_apply_inline_str(sh, st, dom->strings + off, len,
-                                    sh->viewport_w, sh->viewport_h);
+        cs_apply_inline_tree(sh, out, st, dom->strings + off, len,
+                             sh->viewport_w, sh->viewport_h);
       }
     }
     /* Pass 2: !important author declarations override non-important inline. */
@@ -1479,9 +1283,9 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
       for (di = 0u; di < r->decl_count; ++di) {
         const struct capy_style_decl *d = &sh->decls[r->decl_start + di];
         if (d->important)
-          cs_apply_decl(sh, st, sh->strings + d->prop_off, d->prop_len,
-                        sh->strings + d->val_off, d->val_len,
-                        sh->viewport_w, sh->viewport_h);
+          cs_apply_decl_ex(sh, out, st, sh->strings + d->prop_off, d->prop_len,
+                           sh->strings + d->val_off, d->val_len,
+                           sh->viewport_w, sh->viewport_h);
       }
     }
   }

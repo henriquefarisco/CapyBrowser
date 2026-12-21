@@ -183,7 +183,10 @@ static void dl_resolve_media_url(struct dl_ctx *c, const char *raw,
     return;
   }
   if (dl_ascii_starts_with_ci(raw, raw_len, "data:image/") ||
-      dl_ascii_starts_with_ci(raw, raw_len, "data:capy-storyboard;")) {
+      dl_ascii_starts_with_ci(raw, raw_len, "data:video/") ||
+      dl_ascii_starts_with_ci(raw, raw_len, "data:audio/") ||
+      dl_ascii_starts_with_ci(raw, raw_len, "blob:https://") ||
+      dl_ascii_starts_with_ci(raw, raw_len, "blob:http://")) {
     dl_intern_raw(c->out, raw, raw_len, uoff, ulen);
     return;
   }
