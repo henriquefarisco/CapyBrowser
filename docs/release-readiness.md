@@ -1,6 +1,6 @@
 # CapyBrowser release readiness
 
-Snapshot: 2026-12-21. Current release: `0.8.1`, pinned to CapyOS
+Snapshot: 2026-12-21. Current release: `0.8.2`, pinned to CapyOS
 `0.16.1+20261221`.
 
 ## Completion
