@@ -4,7 +4,7 @@ CapyBrowser is the external, generic web-standards browser-core repository for C
 
 ## CapyOS reference version
 
-Pinned for this release: `0.16.0+20261213`. `make version-check`
+Pinned for this release: `0.16.1+20261221`. `make version-check`
 enforces this value against `docs/compatibility.md`, `docs/roadmap.md` and the
 sibling `CapyOS/VERSION.yaml` active channel (`channels.stable.extended`) when
 that repository is available.

@@ -7,6 +7,51 @@
 
 #include <string.h>
 
+static size_t cs_elem_type_index_in_parent(const struct capy_dom_doc *dom,
+                                           size_t node_idx) {
+  const struct capy_dom_node *nd = &dom->nodes[node_idx];
+  size_t parent = nd->parent, c, pos = 0u;
+  if (parent == CAPY_DOM_NONE || parent >= dom->node_count) return 1u;
+  c = dom->nodes[parent].first_child;
+  while (c != CAPY_DOM_NONE && c < dom->node_count) {
+    if (dom->nodes[c].type == CAPY_DOM_ELEMENT &&
+        strcmp(dom->nodes[c].name, nd->name) == 0) {
+      pos++;
+      if (c == node_idx) return pos;
+    }
+    c = dom->nodes[c].next_sibling;
+  }
+  return 0u;
+}
+
+static int cs_match_compound(const struct capy_dom_doc *dom, size_t node_idx,
+                             const char *s, size_t len,
+                             size_t hover_node, size_t focus_node);
+
+static int cs_match_selector_list(const struct capy_dom_doc *dom,
+                                  size_t node_idx, const char *list,
+                                  size_t len, size_t hover_node,
+                                  size_t focus_node) {
+  size_t a = 0u, i;
+  int paren = 0, bracket = 0;
+  for (i = 0u; i <= len; ++i) {
+    if (i < len) {
+      if (list[i] == '(') paren++;
+      else if (list[i] == ')' && paren > 0) paren--;
+      else if (list[i] == '[') bracket++;
+      else if (list[i] == ']' && bracket > 0) bracket--;
+    }
+    if (i == len || (list[i] == ',' && paren == 0 && bracket == 0)) {
+      if (i > a && cs_match_compound(dom, node_idx, list + a, i - a,
+                                     hover_node, focus_node)) {
+        return 1;
+      }
+      a = i + 1u;
+    }
+  }
+  return 0;
+}
+
 static int cs_match_attr(const struct capy_dom_doc *dom,
                          const struct capy_dom_node *nd,
                          const char *expr, size_t elen) {
@@ -239,6 +284,21 @@ static int cs_match_compound(const struct capy_dom_doc *dom, size_t node_idx,
       } else if (cs_eq_ci(s + st, nlen, "nth-child") && ps) {
         size_t tot = 0u, idx = cs_elem_index_in_parent(dom, node_idx, &tot);
         if (!cs_match_nth(s + ps, pe - ps, idx)) return 0;
+      } else if (cs_eq_ci(s + st, nlen, "nth-of-type") && ps) {
+        size_t idx = cs_elem_type_index_in_parent(dom, node_idx);
+        if (!cs_match_nth(s + ps, pe - ps, idx)) return 0;
+      } else if ((cs_eq_ci(s + st, nlen, "is") ||
+                  cs_eq_ci(s + st, nlen, "where")) && ps) {
+        if (!cs_match_selector_list(dom, node_idx, s + ps, pe - ps,
+                                    hover_node, focus_node)) {
+          return 0;
+        }
+      } else if (cs_eq_ci(s + st, nlen, "checked")) {
+        size_t off = 0u, vl = 0u;
+        if (!capy_dom_find_attr(dom, nd, "checked", &off, &vl)) return 0;
+      } else if (cs_eq_ci(s + st, nlen, "disabled")) {
+        size_t off = 0u, vl = 0u;
+        if (!capy_dom_find_attr(dom, nd, "disabled", &off, &vl)) return 0;
       } else {
         return 0;
       }
@@ -436,4 +496,140 @@ uint32_t cs_calc_specificity(const char *sel, size_t len) {
     }
   }
   return ids * 10000u + cls * 100u + tags;
+}
+
+static size_t cs_fmt_u32(uint32_t v, char *out, size_t cap) {
+  char rev[16];
+  size_t n = 0u, i = 0u;
+  if (!out || cap < 2u) return 0u;
+  if (v == 0u) { out[0] = '0'; out[1] = '\0'; return 1u; }
+  while (v > 0u && n < sizeof(rev)) {
+    rev[n++] = (char)('0' + (v % 10u));
+    v /= 10u;
+  }
+  while (n > 0u && i + 1u < cap) out[i++] = rev[--n];
+  out[i] = '\0';
+  return i;
+}
+
+static void cs_fmt_i32_px(int32_t v, char *out, size_t cap) {
+  size_t p = 0u;
+  uint32_t mag;
+  if (!out || cap < 4u) return;
+  if (v < 0) {
+    out[p++] = '-';
+    mag = (uint32_t)(-(v + 1)) + 1u;
+  } else {
+    mag = (uint32_t)v;
+  }
+  p += cs_fmt_u32(mag, out + p, cap - p);
+  if (p + 2u < cap) { out[p++] = 'p'; out[p++] = 'x'; }
+  out[p] = '\0';
+}
+
+static void cs_fmt_argb(uint32_t argb, char *out, size_t cap) {
+  uint32_t a = (argb >> 24) & 0xffu;
+  uint32_t r = (argb >> 16) & 0xffu;
+  uint32_t g = (argb >> 8) & 0xffu;
+  uint32_t b = argb & 0xffu;
+  size_t p = 0u;
+  const char *pfx = (a < 255u) ? "rgba(" : "rgb(";
+  if (!out || cap < 24u) return;
+  while (pfx[p] && p + 1u < cap) { out[p] = pfx[p]; p++; }
+  p += cs_fmt_u32(r, out + p, cap - p);
+  if (p + 2u < cap) { out[p++] = ','; out[p++] = ' '; }
+  p += cs_fmt_u32(g, out + p, cap - p);
+  if (p + 2u < cap) { out[p++] = ','; out[p++] = ' '; }
+  p += cs_fmt_u32(b, out + p, cap - p);
+  if (a < 255u) {
+    uint32_t frac = (a * 100u + 127u) / 255u;
+    if (p + 2u < cap) { out[p++] = ','; out[p++] = ' '; }
+    if (frac >= 100u) {
+      if (p + 1u < cap) out[p++] = '1';
+    } else if (frac == 0u) {
+      if (p + 1u < cap) out[p++] = '0';
+    } else if (p + 4u < cap) {
+      out[p++] = '0'; out[p++] = '.';
+      out[p++] = (char)('0' + (frac / 10u));
+      if (frac % 10u) out[p++] = (char)('0' + (frac % 10u));
+    }
+  }
+  if (p + 1u < cap) out[p++] = ')';
+  out[p] = '\0';
+}
+
+static void cs_emit_pair(capy_style_emit_fn emit, void *ctx,
+                         const char *kebab, const char *camel,
+                         const char *val) {
+  emit(ctx, kebab, val);
+  if (camel) emit(ctx, camel, val);
+}
+
+void capy_style_emit_computed(const struct capy_style_computed *st,
+                              capy_style_emit_fn emit, void *ctx) {
+  static const char *const k_disp[] = {
+      "block", "inline", "inline-block", "flex", "inline-flex",
+      "grid", "table", "table-row", "table-cell", "list-item", "none"};
+  static const char *const k_pos[] = {
+      "static", "relative", "absolute", "fixed", "sticky"};
+  static const char *const k_talign[] = {"left", "center", "right"};
+  char buf[40];
+  uint32_t di, pi, ai;
+  if (!st || !emit) return;
+  di = (uint32_t)st->display;
+  pi = (uint32_t)st->position;
+  ai = (uint32_t)st->text_align;
+  emit(ctx, "display", di < 11u ? k_disp[di] : "block");
+  emit(ctx, "position", pi < 5u ? k_pos[pi] : "static");
+  emit(ctx, "visibility", st->visibility_hidden ? "hidden" : "visible");
+  emit(ctx, "overflow", st->overflow_hidden ? "hidden" : "visible");
+  cs_emit_pair(emit, ctx, "white-space", "whiteSpace",
+               st->white_space_pre ? "pre" : (st->white_space_nowrap ? "nowrap" : "normal"));
+  if (st->opacity >= 255u) {
+    emit(ctx, "opacity", "1");
+  } else if (st->opacity == 0u) {
+    emit(ctx, "opacity", "0");
+  } else {
+    uint32_t frac = ((uint32_t)st->opacity * 100u + 127u) / 255u;
+    size_t p = 0u;
+    buf[p++] = '0'; buf[p++] = '.';
+    buf[p++] = (char)('0' + (frac / 10u));
+    if (frac % 10u) buf[p++] = (char)('0' + (frac % 10u));
+    buf[p] = '\0';
+    emit(ctx, "opacity", buf);
+  }
+  cs_fmt_argb(st->color, buf, sizeof(buf));
+  emit(ctx, "color", buf);
+  cs_fmt_argb(st->bg_color, buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "background-color", "backgroundColor", buf);
+  cs_fmt_i32_px((int32_t)st->font_size, buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "font-size", "fontSize", buf);
+  cs_emit_pair(emit, ctx, "font-weight", "fontWeight", st->font_bold ? "700" : "400");
+  cs_emit_pair(emit, ctx, "font-style", "fontStyle", st->font_italic ? "italic" : "normal");
+  cs_emit_pair(emit, ctx, "text-align", "textAlign", ai < 3u ? k_talign[ai] : "left");
+  if (st->z_index == 0) {
+    cs_emit_pair(emit, ctx, "z-index", "zIndex", "auto");
+  } else {
+    size_t p = 0u;
+    uint32_t mag = st->z_index < 0 ? (uint32_t)(-(st->z_index + 1)) + 1u : (uint32_t)st->z_index;
+    if (st->z_index < 0) buf[p++] = '-';
+    (void)cs_fmt_u32(mag, buf + p, sizeof(buf) - p);
+    cs_emit_pair(emit, ctx, "z-index", "zIndex", buf);
+  }
+  cs_fmt_i32_px(st->margin[0], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "margin-top", "marginTop", buf);
+  cs_fmt_i32_px(st->margin[1], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "margin-right", "marginRight", buf);
+  cs_fmt_i32_px(st->margin[2], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "margin-bottom", "marginBottom", buf);
+  cs_fmt_i32_px(st->margin[3], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "margin-left", "marginLeft", buf);
+  cs_fmt_i32_px(st->padding[0], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "padding-top", "paddingTop", buf);
+  cs_fmt_i32_px(st->padding[1], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "padding-right", "paddingRight", buf);
+  cs_fmt_i32_px(st->padding[2], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "padding-bottom", "paddingBottom", buf);
+  cs_fmt_i32_px(st->padding[3], buf, sizeof(buf));
+  cs_emit_pair(emit, ctx, "padding-left", "paddingLeft", buf);
 }

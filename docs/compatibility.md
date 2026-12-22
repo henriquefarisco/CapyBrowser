@@ -7,7 +7,7 @@ and must not depend on CapyOS kernel internals, Linux/macOS/Windows runtimes, or
 
 ## CapyOS reference version
 
-- CapyOS core pinned for this contract: `0.16.0+20261213`
+- CapyOS core pinned for this contract: `0.16.1+20261221`
 - Authoritative cross-repo matrix: [`CapyOS/docs/reference/integration/compatibility-matrix.md`](../../CapyOS/docs/reference/integration/compatibility-matrix.md)
 - Canonical manifest format consumed by the in-tree adapter: [`CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md`](../../CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md)
 - Manual deploy runbook: [`CapyOS/docs/operations/manual-module-deploy-runbook.md`](../../CapyOS/docs/operations/manual-module-deploy-runbook.md)

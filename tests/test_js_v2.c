@@ -60,6 +60,18 @@ static int h_rect(void *ctx, size_t dom_node, int32_t *x, int32_t *y,
   return 1;
 }
 
+static struct capy_style_sheet g_style_sheet;
+static struct capy_style_tree g_style_tree;
+
+static int h_computed_style(void *ctx, size_t dom_node,
+                            j2_style_emit_fn emit, void *emit_ctx) {
+  struct capy_dom_doc *doc = (struct capy_dom_doc *)ctx;
+  if (!doc || dom_node >= doc->node_count) return 0;
+  if (capy_style_compute(doc, &g_style_sheet, &g_style_tree) != 0) return 0;
+  capy_style_emit_computed(&g_style_tree.styles[dom_node], emit, emit_ctx);
+  return 1;
+}
+
 static struct capy_dom_doc g_dom;
 static struct j2_vm g_vm;
 
@@ -240,7 +252,7 @@ int main(void) {
       "document.getElementById('sum').textContent = `${all}/18`;"
       "document.getElementById('results').innerHTML = '<li class=\"ok\">DONE</li>';"
       "console.log('SUMMARY', all, c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18);"
-      "</script></body></html>";
+      "</script><script type=\"module\">document.getElementById('sum').textContent = 'MOD_BAD';</script></body></html>";
   char html[8192];
   char buf[128], surl[128];
   size_t n, snode = CAPY_DOM_NONE;
@@ -281,5 +293,108 @@ int main(void) {
   test_script_budget(&tc, &hk, 1048577u, 1);
   test_script_budget(&tc, &hk, CAPY_DOM_STRING_ARENA, 0);
   test_contenteditable_editing(&tc, &hk);
+  {
+    const char *dp_html = "<!doctype html><html><body><div id=\"out\"></div><script>"
+                          "var dp = new DOMParser();"
+                          "var d = dp.parseFromString('<title>T</title><p id=\"x\">Hello</p><scr'+'ipt>window.__dp_ran=1</scr'+'ipt>', 'text/html');"
+                          "var el = d.querySelector('#x');"
+                          "document.getElementById('out').textContent = (d.title === 'T' && el && el.textContent === 'Hello' && !window.__dp_ran) ? 'DP_OK' : 'DP_FAIL';"
+                          "</script></body></html>";
+    CAPY_TEST_CHECK(&tc, capy_html_parse_mode(dp_html, strlen(dp_html), &g_dom, 1) == CAPY_DOM_OK);
+    CAPY_TEST_CHECK(&tc, j2_init(&g_vm, &g_dom, "https://acid.local/", &hk) == 0);
+    (void)j2_run_page_scripts(&g_vm);
+    {
+      size_t out_id = capy_dom_find_by_id(&g_dom, "out", 3u);
+      n = capy_dom_get_text(&g_dom, out_id, buf, sizeof(buf));
+      buf[n] = '\0';
+      CAPY_TEST_CHECK(&tc, strcmp(buf, "DP_OK") == 0);
+    }
+    j2_destroy(&g_vm);
+    CAPY_TEST_CHECK(&tc, g_vm.gc_head == NULL && g_vm.gc_bytes == 0u);
+  }
+  {
+    /* P15b / T08: live getComputedStyle reflects className + CSS var changes. */
+    const char *cs_css =
+        ":root { --ink-a: #0f766e; --ink-b: #dc2626; }"
+        ".a { display: flex; color: var(--ink-a); font-size: 18px; }"
+        ".b { display: grid; color: var(--ink-b); font-weight: bold; }";
+    const char *cs_html =
+        "<!doctype html><html><body><div id=\"box\" class=\"a\">X</div>"
+        "<div id=\"out\"></div><script>"
+        "var el = document.getElementById('box');"
+        "var s1 = getComputedStyle(el);"
+        "var c1 = s1.color; var d1 = s1.display; var f1 = s1.fontSize;"
+        "el.className = 'b';"
+        "var s2 = getComputedStyle(el);"
+        "var ok = (d1 === 'flex' && f1 === '18px' && c1 === 'rgb(15, 118, 110)' &&"
+        "          s2.display === 'grid' && s2.fontWeight === '700' &&"
+        "          s2.color === 'rgb(220, 38, 38)');"
+        "document.getElementById('out').textContent = ok ? 'CS_OK' : (d1 + '|' + c1 + '|' + s2.display + '|' + s2.color);"
+        "</script></body></html>";
+    struct j2_hooks chk = hk;
+    chk.get_computed_style = h_computed_style;
+    chk.user_ctx = &g_dom;
+    capy_style_sheet_init(&g_style_sheet, 1280u, 720u, 0);
+    CAPY_TEST_CHECK(&tc, capy_style_parse(&g_style_sheet, cs_css, strlen(cs_css)) == 1);
+    CAPY_TEST_CHECK(&tc, capy_html_parse_mode(cs_html, strlen(cs_html), &g_dom, 1) == CAPY_DOM_OK);
+    CAPY_TEST_CHECK(&tc, j2_init(&g_vm, &g_dom, "https://style.local/", &chk) == 0);
+    (void)j2_run_page_scripts(&g_vm);
+    {
+      size_t out_id = capy_dom_find_by_id(&g_dom, "out", 3u);
+      n = capy_dom_get_text(&g_dom, out_id, buf, sizeof(buf));
+      buf[n] = '\0';
+      fprintf(stderr, "[test_js_v2] computed_style='%s'\n", buf);
+      CAPY_TEST_CHECK(&tc, strcmp(buf, "CS_OK") == 0);
+    }
+    j2_destroy(&g_vm);
+    CAPY_TEST_CHECK(&tc, g_vm.gc_head == NULL && g_vm.gc_bytes == 0u);
+  }
+  /* P15b-2c: window.customElements + Shadow DOM open/closed encapsulation. */
+  {
+    const char *ce_html =
+        "<!doctype html><html><body>"
+        "<div id=\"h1\"><span slot=\"hdr\">Title</span><b>Body</b></div>"
+        "<div id=\"h2\"></div><div id=\"out\"></div>"
+        "<script>"
+        "function MyCard() {}"
+        "customElements.define('badtag', MyCard);"
+        "customElements.define('capy-card', MyCard);"
+        "customElements.define('capy-card', function Dup() {});"
+        "var badDef = customElements.get('badtag');"
+        "var goodDef = customElements.get('capy-card');"
+        "var h1 = document.getElementById('h1');"
+        "var sr1 = h1.attachShadow({ mode: 'open' });"
+        "sr1.innerHTML = '<span class=\"priv\">Secret</span><slot name=\"hdr\"></slot><slot></slot>';"
+        "var dupSr = h1.attachShadow({ mode: 'open' });"
+        "var h2 = document.getElementById('h2');"
+        "var sr2 = h2.attachShadow({ mode: 'closed' });"
+        "var inner = sr1.querySelector('.priv');"
+        "var leak = document.querySelector('.priv');"
+        "var namedSlot = sr1.querySelector('slot[name=\"hdr\"]');"
+        "var defSlot = sr1.querySelector('slot');"
+        "var hdrNodes = namedSlot ? namedSlot.assignedElements() : [];"
+        "var defNodes = sr1.querySelectorAll('slot')[1].assignedElements();"
+        "var ok = (badDef === undefined && goodDef === MyCard &&"
+        "          h1.shadowRoot === sr1 && sr1.mode === 'open' &&"
+        "          dupSr === null && h2.shadowRoot === null &&"
+        "          sr2.mode === 'closed' && inner !== null &&"
+        "          inner.textContent === 'Secret' && leak === null &&"
+        "          hdrNodes.length === 1 && hdrNodes[0].textContent === 'Title' &&"
+        "          defNodes.length === 1 && defNodes[0].textContent === 'Body');"
+        "document.getElementById('out').textContent = ok ? 'CE_OK' : 'CE_BAD';"
+        "</script></body></html>";
+    CAPY_TEST_CHECK(&tc, capy_html_parse_mode(ce_html, strlen(ce_html), &g_dom, 1) == CAPY_DOM_OK);
+    CAPY_TEST_CHECK(&tc, j2_init(&g_vm, &g_dom, "https://ce.local/", &hk) == 0);
+    (void)j2_run_page_scripts(&g_vm);
+    {
+      size_t out_id = capy_dom_find_by_id(&g_dom, "out", 3u);
+      n = capy_dom_get_text(&g_dom, out_id, buf, sizeof(buf));
+      buf[n] = '\0';
+      fprintf(stderr, "[test_js_v2] ce_shadow='%s'\n", buf);
+      CAPY_TEST_CHECK(&tc, strcmp(buf, "CE_OK") == 0);
+    }
+    j2_destroy(&g_vm);
+    CAPY_TEST_CHECK(&tc, g_vm.gc_head == NULL && g_vm.gc_bytes == 0u);
+  }
   return capy_test_report(&tc, "js_v2");
 }

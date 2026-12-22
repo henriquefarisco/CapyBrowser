@@ -5,8 +5,82 @@
 #include "dom_internal.h"
 #include "html_tokenizer.h"
 
-/* Input budget for full modern HTML documents (4 MiB). */
-#define CAPY_HTML_PARSE_MAX_INPUT (4u * 1024u * 1024u)
+/* Input budget for full modern HTML documents (8 MiB, Etapa 16B / P07). */
+#define CAPY_HTML_PARSE_MAX_INPUT (8u * 1024u * 1024u)
+
+static int hp_is_ws_only(const char *s, size_t len) {
+  size_t i;
+  for (i = 0u; i < len; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f') return 0;
+  }
+  return 1;
+}
+
+static int hp_is_table_struct(const char *name) {
+  return strcmp(name, "table") == 0 || strcmp(name, "tbody") == 0 ||
+         strcmp(name, "thead") == 0 || strcmp(name, "tfoot") == 0 ||
+         strcmp(name, "tr") == 0;
+}
+
+static int hp_closes_p(const char *name) {
+  static const char *const k_blocks[] = {
+      "address", "article", "aside", "blockquote", "details", "div", "dl",
+      "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
+      "h4", "h5", "h6", "header", "hr", "main", "nav", "ol", "p", "pre",
+      "section", "table", "ul"};
+  size_t i;
+  for (i = 0u; i < sizeof(k_blocks) / sizeof(k_blocks[0]); ++i) {
+    if (strcmp(name, k_blocks[i]) == 0) return 1;
+  }
+  return 0;
+}
+
+static int hp_stack_in_svg(const struct capy_dom_doc *doc,
+                           const size_t *stack, size_t depth) {
+  size_t k = depth;
+  while (k > 1u) {
+    k--;
+    if (strcmp(doc->nodes[stack[k]].name, "svg") == 0) return 1;
+  }
+  return 0;
+}
+
+static void hp_insert_before_node(struct capy_dom_doc *doc, size_t target,
+                                  size_t new_idx) {
+  size_t par = doc->nodes[target].parent;
+  size_t cur;
+  if (par == CAPY_DOM_NONE || par >= doc->node_count) {
+    capy_dom_append_child(doc, target, new_idx);
+    return;
+  }
+  doc->nodes[new_idx].parent = par;
+  cur = doc->nodes[par].first_child;
+  if (cur == target) {
+    doc->nodes[new_idx].next_sibling = target;
+    doc->nodes[par].first_child = new_idx;
+    return;
+  }
+  while (cur != CAPY_DOM_NONE && cur < doc->node_count) {
+    if (doc->nodes[cur].next_sibling == target) {
+      doc->nodes[new_idx].next_sibling = target;
+      doc->nodes[cur].next_sibling = new_idx;
+      return;
+    }
+    cur = doc->nodes[cur].next_sibling;
+  }
+  capy_dom_append_child(doc, par, new_idx);
+}
+
+static size_t hp_find_enclosing_table(const struct capy_dom_doc *doc,
+                                      const size_t *stack, size_t depth) {
+  size_t k = depth;
+  while (k > 1u) {
+    k--;
+    if (strcmp(doc->nodes[stack[k]].name, "table") == 0) return stack[k];
+  }
+  return CAPY_DOM_NONE;
+}
 
 static int is_void_element(const char *name) {
   static const char *const voids[] = {
@@ -59,6 +133,21 @@ static void build_attrs(struct capy_dom_doc *doc,
 int capy_html_parse(const char *html, size_t html_len,
                     struct capy_dom_doc *doc) {
   return capy_html_parse_mode(html, html_len, doc, 0);
+}
+
+int capy_html_parse_fragment(const char *html, size_t html_len,
+                             struct capy_dom_doc *doc, int scripting_enabled) {
+  return capy_html_parse_mode(html, html_len, doc, scripting_enabled);
+}
+
+int capy_dom_in_svg(const struct capy_dom_doc *doc, size_t idx) {
+  size_t depth = 0;
+  if (!doc) return 0;
+  while (idx < doc->node_count && depth++ < doc->node_count) {
+    if (strcmp(doc->nodes[idx].name, "svg") == 0) return 1;
+    idx = doc->nodes[idx].parent;
+  }
+  return 0;
 }
 
 int capy_dom_in_template(const struct capy_dom_doc *doc, size_t idx) {
@@ -142,38 +231,97 @@ int capy_html_parse_mode(const char *html, size_t html_len,
           capy_dom_intern(doc, tok.text, tok.text_len, 0, !raw, &off, &len);
         }
         if (len > 0) {
-          size_t idx = capy_dom_new_node(doc, CAPY_DOM_TEXT);
-          if (idx != CAPY_DOM_NONE) {
-            doc->nodes[idx].text_off = off;
-            doc->nodes[idx].text_len = len;
-            capy_dom_append_child(doc, parent, idx);
+          if (!hp_stack_in_svg(doc, stack, depth) && hp_is_table_struct(tag)) {
+            if (!hp_is_ws_only(doc->strings + off, len)) {
+              size_t tbl = hp_find_enclosing_table(doc, stack, depth);
+              size_t idx = capy_dom_new_node(doc, CAPY_DOM_TEXT);
+              if (idx != CAPY_DOM_NONE) {
+                doc->nodes[idx].text_off = off;
+                doc->nodes[idx].text_len = len;
+                if (tbl != CAPY_DOM_NONE) hp_insert_before_node(doc, tbl, idx);
+                else capy_dom_append_child(doc, parent, idx);
+              }
+            }
+          } else {
+            size_t idx = capy_dom_new_node(doc, CAPY_DOM_TEXT);
+            if (idx != CAPY_DOM_NONE) {
+              doc->nodes[idx].text_off = off;
+              doc->nodes[idx].text_len = len;
+              capy_dom_append_child(doc, parent, idx);
+            }
           }
         }
         break;
       }
       case CAPY_HTML_TOKEN_START: {
-        size_t idx = capy_dom_new_node(doc, CAPY_DOM_ELEMENT);
-        if (scripting_enabled && strcmp(tok.name, "noscript") == 0) {
-          strcpy(tk.raw_end, tok.name);
-          tk.in_raw = 1;
-          tok.self_closing = 0;
+        int in_svg = hp_stack_in_svg(doc, stack, depth);
+        if (!in_svg) {
+          const char *tn = tok.name;
+          if (hp_closes_p(tn) && depth > 1u &&
+              strcmp(doc->nodes[stack[depth - 1u]].name, "p") == 0) {
+            depth--;
+          }
+          if (strcmp(tn, "li") == 0 && depth > 1u &&
+              strcmp(doc->nodes[stack[depth - 1u]].name, "li") == 0) {
+            depth--;
+          } else if ((strcmp(tn, "dt") == 0 || strcmp(tn, "dd") == 0) &&
+                     depth > 1u &&
+                     (strcmp(doc->nodes[stack[depth - 1u]].name, "dt") == 0 ||
+                      strcmp(doc->nodes[stack[depth - 1u]].name, "dd") == 0)) {
+            depth--;
+          } else if (strcmp(tn, "option") == 0 && depth > 1u &&
+                     strcmp(doc->nodes[stack[depth - 1u]].name, "option") == 0) {
+            depth--;
+          } else if ((strcmp(tn, "td") == 0 || strcmp(tn, "th") == 0) &&
+                     depth > 1u &&
+                     (strcmp(doc->nodes[stack[depth - 1u]].name, "td") == 0 ||
+                      strcmp(doc->nodes[stack[depth - 1u]].name, "th") == 0)) {
+            depth--;
+          } else if (strcmp(tn, "tr") == 0) {
+            if (depth > 1u &&
+                (strcmp(doc->nodes[stack[depth - 1u]].name, "td") == 0 ||
+                 strcmp(doc->nodes[stack[depth - 1u]].name, "th") == 0)) {
+              depth--;
+            }
+            if (depth > 1u &&
+                strcmp(doc->nodes[stack[depth - 1u]].name, "tr") == 0) {
+              depth--;
+            }
+            /* HTML5 implicit <tbody> when <tr> appears directly inside <table>. */
+            if (depth > 1u &&
+                strcmp(doc->nodes[stack[depth - 1u]].name, "table") == 0 &&
+                depth < CAPY_DOM_MAX_DEPTH) {
+              size_t tb = capy_dom_new_node(doc, CAPY_DOM_ELEMENT);
+              if (tb != CAPY_DOM_NONE) {
+                strcpy(doc->nodes[tb].name, "tbody");
+                capy_dom_append_child(doc, stack[depth - 1u], tb);
+                stack[depth++] = tb;
+              }
+            }
+          }
+          parent = stack[depth - 1u];
         }
-        if (strcmp(tok.name, "script") == 0) {
-          /* Script nodes remain inspectable in the DOM, but the static engine
-           * never executes or lays them out. Surface that policy decision to
-           * production callers as a deterministic parser warning. */
-          capy_dom_warn(doc, CAPY_DOM_WARN_SCRIPT_BLOCKED);
-        }
-        if (idx != CAPY_DOM_NONE) {
-          strcpy(doc->nodes[idx].name, tok.name);
-          build_attrs(doc, &tok, idx);
-          capy_dom_append_child(doc, parent, idx);
-          if (!tok.self_closing && !is_void_element(doc->nodes[idx].name)) {
-            if (depth < CAPY_DOM_MAX_DEPTH) {
-              stack[depth++] = idx;
-            } else {
-              capy_dom_warn(doc, CAPY_DOM_WARN_DEPTH_LIMIT);
-              doc->truncated = 1;
+        {
+          size_t idx = capy_dom_new_node(doc, CAPY_DOM_ELEMENT);
+          if (scripting_enabled && strcmp(tok.name, "noscript") == 0) {
+            strcpy(tk.raw_end, tok.name);
+            tk.in_raw = 1;
+            tok.self_closing = 0;
+          }
+          if (strcmp(tok.name, "script") == 0) {
+            capy_dom_warn(doc, CAPY_DOM_WARN_SCRIPT_BLOCKED);
+          }
+          if (idx != CAPY_DOM_NONE) {
+            strcpy(doc->nodes[idx].name, tok.name);
+            build_attrs(doc, &tok, idx);
+            capy_dom_append_child(doc, parent, idx);
+            if (!tok.self_closing && !is_void_element(doc->nodes[idx].name)) {
+              if (depth < CAPY_DOM_MAX_DEPTH) {
+                stack[depth++] = idx;
+              } else {
+                capy_dom_warn(doc, CAPY_DOM_WARN_DEPTH_LIMIT);
+                doc->truncated = 1;
+              }
             }
           }
         }

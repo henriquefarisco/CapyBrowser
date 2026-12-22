@@ -1,7 +1,7 @@
 # CapyBrowser release readiness
 
-Snapshot: 2026-12-21. Current release: `0.8.0`, pinned to CapyOS
-`0.16.0+20261213`.
+Snapshot: 2026-12-21. Current release: `0.8.1`, pinned to CapyOS
+`0.16.1+20261221`.
 
 ## Completion
 
@@ -16,7 +16,7 @@ Snapshot: 2026-12-21. Current release: `0.8.0`, pinned to CapyOS
 
 - Production pipelines `capy_page_render()` and `capy_page_render_with_js()` compose HTML parse, CSS parse/cascade, layout, `CapyJS` execution, and display-list emission (`CAPY_DL_VIDEO` + `CAPY_DL_PX`).
 - Pure URL, HTML-to-text fallback (`CapyBrowse Text`), image codec adapter (`capy-codec-image`), download decision/sanitization, session privacy, and form submission cores are host-testable and allocation-clean.
-- `tools/release_gate.py` enforces `CapyOS/VERSION.yaml` active-channel pin alignment (`0.16.0+20261213`) and supports streaming-scale packages (`MAX_PACKAGE_BYTES = 256 MiB`, lifting the legacy 8 MiB monolithic cap).
+- `tools/release_gate.py` enforces `CapyOS/VERSION.yaml` active-channel pin alignment (`0.16.1+20261221`) and supports streaming-scale packages (`MAX_PACKAGE_BYTES = 256 MiB`, lifting the legacy 8 MiB monolithic cap).
 - Zero site-specific files, UAs, or CAPTCHA bypasses; zero Linux/macOS/Windows runtime dependencies.
 
 ## Etapa 16B / 1.0 Readiness Checklist

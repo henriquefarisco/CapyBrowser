@@ -30,6 +30,44 @@ struct capy_rgba_image {
 };
 
 /*
+ * Shaped glyph entry in 26.6 fixed-point pixel units (1/64 px).
+ * Shared contract across layout, selection/caret, Canvas, and paint (P06).
+ */
+struct capy_shaped_glyph {
+  uint32_t codepoint;
+  uint32_t cluster_byte;
+  uint32_t cluster_utf16;
+  uint32_t cluster_len_bytes;
+  int32_t advance_q6;
+  int32_t offset_x_q6;
+  int32_t offset_y_q6;
+  uint8_t direction;   /* 0 = LTR, 1 = RTL */
+  uint8_t is_fallback; /* 1 = substituted from fallback face */
+  uint8_t is_missing;  /* 1 = .notdef replacement glyph */
+  uint8_t reserved;
+};
+
+struct capy_font_style_desc {
+  char family[64];
+  uint32_t size_q6;    /* CSS px * 64 (supports fractional sizes and zoom) */
+  uint16_t weight;     /* 100..900 (400 normal, 700 bold) */
+  uint8_t italic;      /* 0 normal, 1 italic/oblique */
+  uint8_t reserved;
+};
+
+struct capy_text_run_metrics {
+  int32_t width_q6;
+  int32_t ascent_q6;
+  int32_t descent_q6;
+  int32_t line_height_q6;
+  uint32_t glyph_count;
+  uint8_t base_direction; /* 0 = LTR, 1 = RTL */
+  uint8_t has_rtl;
+  uint8_t used_fallback;
+  uint8_t missing_glyphs;
+};
+
+/*
  * Decode encoded image bytes (PNG/JPEG/BMP/WebP/...) into RGBA via the
  * capy-codec-image ABI. Returns 0 on success (fills *out), negative on failure.
  * Must be deterministic for a given host codec and must not block on network.
@@ -102,7 +140,20 @@ struct capy_host_adapter {
   int ephemeral_session; /* 1 = do not persist cookies/cache */
   int block_third_party; /* 1 = no automatic third-party loads */
 
-  /* Future, additive: network fetch, cache/cookie hooks. */
+  /*
+   * Typography / shaping / dynamic font loading hooks (Etapa 16B / P06).
+   * Additive: zero-initialized adapters keep built-in deterministic metrics.
+   */
+  int (*shape_text)(const char *utf8, size_t utf8_len,
+                    const struct capy_font_style_desc *style,
+                    struct capy_shaped_glyph *out_glyphs, size_t out_cap,
+                    struct capy_text_run_metrics *out_metrics, void *user_data);
+  int (*font_metrics)(const struct capy_font_style_desc *style,
+                      int32_t *ascent_q6, int32_t *descent_q6,
+                      int32_t *line_height_q6, void *user_data);
+  int (*load_font_face)(const char *family, uint16_t weight, uint8_t italic,
+                        const uint8_t *bytes, size_t len, void *user_data);
+  void *font_user_data;
 };
 
 #endif /* CAPY_HOST_ADAPTER_H */

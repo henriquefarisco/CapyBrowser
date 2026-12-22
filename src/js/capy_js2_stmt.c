@@ -549,8 +549,8 @@ static int j2_script_type_is_js(const struct capy_dom_doc *doc,
   return j2_mem_eq_ci(t, len, "text/javascript") ||
          j2_mem_eq_ci(t, len, "application/javascript") ||
          j2_mem_eq_ci(t, len, "text/ecmascript") ||
-         j2_mem_eq_ci(t, len, "application/x-javascript") ||
-         j2_mem_eq_ci(t, len, "module");
+         j2_mem_eq_ci(t, len, "application/x-javascript");
+  /* P15: NEVER evaluate <script type="module"> as a classic script. */
 }
 
 static void j2_walk_scripts(struct j2_vm *vm, size_t idx) {
@@ -586,9 +586,15 @@ static void j2_walk_scripts(struct j2_vm *vm, size_t idx) {
   }
 }
 
-int j2_run_page_scripts(struct j2_vm *vm) {
+int j2_run_inline_scripts(struct j2_vm *vm) {
   if (!vm || !vm->doc || vm->doc->node_count == 0u) return 0;
   j2_walk_scripts(vm, vm->doc->root);
+  j2_drain_microtasks(vm);
+  return 0;
+}
+
+int j2_run_page_scripts(struct j2_vm *vm) {
+  if (j2_run_inline_scripts(vm) != 0) return -1;
   (void)j2_dispatch_simple(vm, "DOMContentLoaded", CAPY_DOM_NONE);
   (void)j2_dispatch_simple(vm, "load", CAPY_DOM_NONE);
   j2_drain_microtasks(vm);

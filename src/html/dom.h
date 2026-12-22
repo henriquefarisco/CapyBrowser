@@ -15,10 +15,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Arena capacities for modern web documents. */
-#define CAPY_DOM_MAX_NODES 12288u
-#define CAPY_DOM_MAX_ATTRS 16384u
-#define CAPY_DOM_STRING_ARENA 2097152u
+/* Arena capacities for modern web documents (Etapa 16B / P07). */
+#define CAPY_DOM_MAX_NODES 16384u
+#define CAPY_DOM_MAX_ATTRS 24576u
+#define CAPY_DOM_STRING_ARENA (6u * 1024u * 1024u)
 #define CAPY_DOM_MAX_DEPTH 128u
 #define CAPY_DOM_TAG_MAX 32u
 
@@ -103,8 +103,13 @@ int capy_html_parse(const char *html, size_t html_len, struct capy_dom_doc *doc)
 int capy_html_parse_mode(const char *html, size_t html_len,
                          struct capy_dom_doc *doc, int scripting_enabled);
 
+/* Shared HTML fragment parser used by innerHTML and DOMParser (P07). */
+int capy_html_parse_fragment(const char *html, size_t html_len,
+                             struct capy_dom_doc *doc, int scripting_enabled);
+
 /* Resources in template contents are inert until instantiated. */
 int capy_dom_in_template(const struct capy_dom_doc *doc, size_t idx);
+int capy_dom_in_svg(const struct capy_dom_doc *doc, size_t idx);
 
 /* Accessors (also usable by M2/M3 and tests). */
 const struct capy_dom_node *capy_dom_node_at(const struct capy_dom_doc *doc,

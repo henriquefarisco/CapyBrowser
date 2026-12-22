@@ -96,7 +96,7 @@ static int32_t lpx_layout_flex(struct lpx_ctx *c, size_t idx,
                                int is_fixed, size_t link_node) {
   uint16_t *kids = c->dl->scratch[c->depth - 1].flex.kids;
   size_t nkids = 0u, ch = c->dom->nodes[idx].first_child, i;
-  while (ch != CAPY_DOM_NONE && ch < c->dom->node_count && nkids < 64u) {
+  while (ch != CAPY_DOM_NONE && ch < c->dom->node_count && nkids < 128u) {
     const struct capy_style_computed *cst = &c->styles->styles[ch];
     if (c->dom->nodes[ch].type == CAPY_DOM_ELEMENT &&
         cst->display != CAPY_DISP_NONE && !lpx_is_hidden_input(c->dom, ch)) {
@@ -169,9 +169,29 @@ static int32_t lpx_layout_flex(struct lpx_ctx *c, size_t idx,
                                   c->styles->styles[kids[i]].flex_grow) / total_grow);
       free_space = 0;
     } else if (!st->flex_wrap && free_space < 0 && total_base > 0) {
+      int32_t deficit = -free_space;
+      int64_t shrink_sum = 0, soft_sum = 0;
       for (i = 0u; i < nkids; ++i) {
-        item_w[i] = (int32_t)(((int64_t)item_w[i] * (cw - (int32_t)gaps_w)) / total_base);
-        if (item_w[i] < 16) item_w[i] = 16;
+        const struct capy_style_computed *kst = &c->styles->styles[kids[i]];
+        int32_t sh = kst->flex_shrink > 0 ? kst->flex_shrink : 0;
+        int64_t wsh = (int64_t)item_w[i] * (int64_t)sh;
+        if (kst->white_space_nowrap) continue;
+        shrink_sum += wsh;
+        if (item_w[i] > 180) soft_sum += wsh;
+      }
+      if (shrink_sum > 0) {
+        int use_soft = (soft_sum > (int64_t)deficit * 200);
+        int64_t denom = use_soft ? soft_sum : shrink_sum;
+        for (i = 0u; i < nkids; ++i) {
+          const struct capy_style_computed *kst = &c->styles->styles[kids[i]];
+          int32_t sh = kst->flex_shrink > 0 ? kst->flex_shrink : 0;
+          int32_t cut;
+          if (sh == 0 || kst->white_space_nowrap) continue;
+          if (use_soft && item_w[i] <= 180) continue;
+          cut = (int32_t)(((int64_t)deficit * (int64_t)item_w[i] * (int64_t)sh) / denom);
+          item_w[i] -= cut;
+          if (item_w[i] < 16) item_w[i] = 16;
+        }
       }
       free_space = 0;
     }
@@ -295,9 +315,9 @@ static int32_t lpx_layout_grid(struct lpx_ctx *c, size_t idx,
 }
 
 static void lpx_collect_table_rows(const struct capy_dom_doc *dom, size_t root,
-                                   size_t rows[64], size_t *nrows) {
+                                   size_t rows[128], size_t *nrows) {
   size_t ch = dom->nodes[root].first_child;
-  while (ch != CAPY_DOM_NONE && ch < dom->node_count && *nrows < 64u) {
+  while (ch != CAPY_DOM_NONE && ch < dom->node_count && *nrows < 128u) {
     const struct capy_dom_node *cn = &dom->nodes[ch];
     if (cn->type == CAPY_DOM_ELEMENT) {
       if (strcmp(cn->name, "tr") == 0) rows[(*nrows)++] = ch;
@@ -483,9 +503,13 @@ int32_t lpx_layout_node(struct lpx_ctx *c, size_t idx, int32_t x, int32_t y,
   bg_idx = c->dl->node_count;
   lpx_emit_box_bg(c, idx, st, x, y, box_w, 1, fixed_here);
   if (st->overflow_hidden && (st->height.unit == CAPY_LEN_PX ||
-                              st->max_height.unit == CAPY_LEN_PX)) {
-    int32_t ch_lim = st->height.unit == CAPY_LEN_PX ? (st->height.value / 100)
-                                                    : (st->max_height.value / 100);
+                              st->height.unit == CAPY_LEN_PCT ||
+                              st->max_height.unit == CAPY_LEN_PX ||
+                              st->max_height.unit == CAPY_LEN_PCT)) {
+    int32_t ch_lim = (st->height.unit == CAPY_LEN_PX ||
+                      st->height.unit == CAPY_LEN_PCT)
+                         ? lpx_resolve_len(st->height, c->cb.h, 0)
+                         : lpx_resolve_len(st->max_height, c->cb.h, 0);
     c->clip = lpx_intersect_clip(c->clip, x, y, box_w, ch_lim + pad_y + brd_y);
   }
   if (st->position != CAPY_POS_STATIC)
@@ -580,6 +604,14 @@ int32_t lpx_layout_node(struct lpx_ctx *c, size_t idx, int32_t x, int32_t y,
     c->dl->nodes[bg_idx].h = total_h;
   if (out_w) *out_w = box_w;
   c->clip = saved_clip; c->cb = saved_cb; c->z_ctx = saved_z;
+  if (st->position == CAPY_POS_STICKY && !fixed_here) {
+    int32_t stop = (st->top.unit == CAPY_LEN_PX) ? (st->top.value / 100) : 0;
+    size_t ni;
+    for (ni = bg_idx; ni < c->dl->node_count; ++ni) {
+      c->dl->nodes[ni].is_sticky = 1;
+      c->dl->nodes[ni].sticky_top = stop;
+    }
+  }
   c->depth--;
   return total_h;
 }
@@ -632,4 +664,33 @@ int capy_layout_px(const struct capy_dom_doc *dom,
                    struct capy_dl_px *out) {
   return capy_layout_px_ex(dom, styles, base_url, viewport_w, viewport_h,
                            measure_fn, measure_ctx, NULL, NULL, out);
+}
+
+size_t capy_dl_px_hit_test(const struct capy_dl_px *dl, int32_t scroll_y,
+                           int32_t px, int32_t py) {
+  size_t best_node = CAPY_DOM_NONE;
+  int32_t best_z = -2147483647;
+  size_t i;
+  if (!dl) return CAPY_DOM_NONE;
+  for (i = 0u; i < dl->node_count; ++i) {
+    const struct capy_dl_px_node *nd = &dl->nodes[i];
+    int32_t y;
+    if (nd->dom_node == CAPY_DOM_NONE) continue;
+    y = nd->is_fixed ? nd->y : (nd->y - scroll_y);
+    if (nd->is_sticky && !nd->is_fixed && y < nd->sticky_top) y = nd->sticky_top;
+    if (nd->has_clip) {
+      int32_t cy = nd->is_fixed ? nd->clip_y : (nd->clip_y - scroll_y);
+      if (px < nd->clip_x || px >= nd->clip_x + nd->clip_w ||
+          py < cy || py >= cy + nd->clip_h) {
+        continue;
+      }
+    }
+    if (px >= nd->x && px < nd->x + nd->w && py >= y && py < y + nd->h) {
+      if (nd->z_index >= best_z) {
+        best_z = nd->z_index;
+        best_node = nd->dom_node;
+      }
+    }
+  }
+  return best_node;
 }

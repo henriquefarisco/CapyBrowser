@@ -15,6 +15,17 @@ static void wa_copy(char *dst, size_t cap, const char *src, size_t len) {
   dst[i] = '\0';
 }
 
+struct wa_style_emit_ctx {
+  struct j2_vm *vm;
+  struct j2_obj *cs;
+};
+
+static void wa_emit_style_cb(void *ctx, const char *prop, const char *val) {
+  struct wa_style_emit_ctx *ec = (struct wa_style_emit_ctx *)ctx;
+  if (!ec || !ec->vm || !ec->cs || !prop || !val) return;
+  j2_obj_set_c(ec->vm, ec->cs, prop, j2_v_str(j2_str_c(ec->vm, val)));
+}
+
 static struct j2_obj *wa_make_usp(struct j2_vm *vm, const char *qs, size_t qlen) {
   struct j2_obj *u = j2_obj_new(vm, NULL);
   size_t i = 0u;
@@ -307,9 +318,40 @@ struct j2_val j2_webapi_call_method(struct j2_vm *vm, struct j2_obj *o,
   }
   if (o->is_domparser && j2_mem_eq_ci(m, mlen, "parsefromstring") && argc) {
     struct j2_str *html = j2_to_str(vm, args[0]);
-    struct j2_obj *fake_doc = j2_obj_new(vm, NULL);
-    j2_obj_set_c(vm, fake_doc, "_html", j2_v_str(html));
-    return j2_v_obj(fake_doc);
+    struct j2_obj *pdoc = j2_obj_new(vm, NULL);
+    struct capy_dom_doc *frag = (struct capy_dom_doc *)j2_raw_alloc(vm, sizeof(*frag));
+    struct j2_arr *elems = j2_arr_new(vm, 0u);
+    j2_obj_set_c(vm, pdoc, "_html", j2_v_str(html));
+    if (frag && capy_html_parse_fragment(html->data, html->len, frag, 1) == CAPY_DOM_OK) {
+      char tbuf[256];
+      size_t tlen = capy_dom_get_title(frag, tbuf, sizeof(tbuf));
+      j2_obj_set_c(vm, pdoc, "title", j2_v_str(j2_str_new(vm, tbuf, tlen)));
+      /* Build detached queryable snapshot; scripts inside parsed docs stay inert. */
+      for (size_t ni = 1u; ni < frag->node_count && elems->len < 512u; ++ni) {
+        const struct capy_dom_node *nd = &frag->nodes[ni];
+        struct j2_obj *eo;
+        size_t idoff = 0u, idlen = 0u;
+        char txt[512];
+        size_t txlen;
+        if (nd->type != CAPY_DOM_ELEMENT) continue;
+        eo = j2_obj_new(vm, NULL);
+        j2_obj_set_c(vm, eo, "tagName", j2_v_str(j2_str_c(vm, nd->name)));
+        if (capy_dom_find_attr(frag, nd, "id", &idoff, &idlen)) {
+          j2_obj_set_c(vm, eo, "id", j2_v_str(j2_str_new(vm, frag->strings + idoff, idlen)));
+        }
+        txlen = capy_dom_get_text(frag, ni, txt, sizeof(txt));
+        j2_obj_set_c(vm, eo, "textContent", j2_v_str(j2_str_new(vm, txt, txlen)));
+        if (strcmp(nd->name, "body") == 0) j2_obj_set_c(vm, pdoc, "body", j2_v_obj(eo));
+        j2_arr_push(vm, elems, j2_v_obj(eo));
+      }
+      j2_obj_set_c(vm, pdoc, "_nodes", j2_v_arr(elems));
+      j2_obj_set_c(vm, pdoc, "nodeCount", j2_v_num((double)frag->node_count));
+      j2_obj_set_c(vm, pdoc, "truncated", j2_v_bool(frag->truncated));
+      j2_obj_set_c(vm, pdoc, "querySelector", j2_v_nat(J2N_DOM_PARSER_QS, 0u, (size_t)pdoc));
+      j2_obj_set_c(vm, pdoc, "getElementById", j2_v_nat(J2N_DOM_PARSER_GEBI, 0u, (size_t)pdoc));
+    }
+    if (frag) j2_raw_free(vm, frag, sizeof(*frag));
+    return j2_v_obj(pdoc);
   }
   if (o->is_mediasource) {
     if (j2_mem_eq_ci(m, mlen, "addsourcebuffer") && argc) {
@@ -406,6 +448,41 @@ struct j2_val j2_webapi_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
     dp->is_domparser = 1u;
     return j2_v_obj(dp);
   }
+  case J2N_DOM_PARSER_QS:
+  case J2N_DOM_PARSER_GEBI: {
+    struct j2_obj *pdoc = (struct j2_obj *)(uintptr_t)node;
+    struct j2_val av;
+    struct j2_str *q;
+    struct j2_arr *arr;
+    size_t i;
+    if (!pdoc || !argc) return j2_v_null();
+    q = j2_to_str(vm, args[0]);
+    if (!j2_obj_get_raw(pdoc, "_nodes", 6u, &av, NULL) || av.kind != J2_ARR) {
+      return j2_v_null();
+    }
+    arr = (struct j2_arr *)av.u.ptr;
+    for (i = 0u; i < arr->len; ++i) {
+      struct j2_val ev = arr->items[i];
+      struct j2_obj *eo;
+      struct j2_val fv;
+      if (ev.kind != J2_OBJ) continue;
+      eo = (struct j2_obj *)ev.u.ptr;
+      if (id == J2N_DOM_PARSER_GEBI || (q->len > 1u && q->data[0] == '#')) {
+        const char *want = (id == J2N_DOM_PARSER_GEBI) ? q->data : q->data + 1u;
+        size_t wlen = (id == J2N_DOM_PARSER_GEBI) ? q->len : q->len - 1u;
+        if (j2_obj_get_raw(eo, "id", 2u, &fv, NULL) && fv.kind == J2_STR &&
+            ((struct j2_str *)fv.u.ptr)->len == wlen &&
+            memcmp(((struct j2_str *)fv.u.ptr)->data, want, wlen) == 0) {
+          return ev;
+        }
+      } else if (j2_obj_get_raw(eo, "tagName", 7u, &fv, NULL) && fv.kind == J2_STR &&
+                 j2_mem_eq_ci(((struct j2_str *)fv.u.ptr)->data,
+                              ((struct j2_str *)fv.u.ptr)->len, q->data)) {
+        return ev;
+      }
+    }
+    return j2_v_null();
+  }
   case J2N_MUT_OBS_CTOR:
   case J2N_RESIZE_OBS_CTOR:
   case J2N_INTER_OBS_CTOR: {
@@ -452,10 +529,52 @@ struct j2_val j2_webapi_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
   case J2N_URL_REVOKE_OBJ: return j2_v_undef();
   case J2N_GET_COMPUTED_STYLE: {
     struct j2_obj *cs = j2_obj_new(vm, NULL);
-    j2_obj_set_c(vm, cs, "display", j2_v_str(j2_str_c(vm, "block")));
-    j2_obj_set_c(vm, cs, "visibility", j2_v_str(j2_str_c(vm, "visible")));
-    j2_obj_set_c(vm, cs, "opacity", j2_v_str(j2_str_c(vm, "1")));
-    j2_obj_set_c(vm, cs, "color", j2_v_str(j2_str_c(vm, "rgb(15, 23, 42)")));
+    const char *disp = "block", *vis = "visible", *opac = "1", *col = "rgb(15, 23, 42)";
+    int used_hook = 0;
+    j2_obj_set_c(vm, cs, "display", j2_v_str(j2_str_c(vm, disp)));
+    j2_obj_set_c(vm, cs, "visibility", j2_v_str(j2_str_c(vm, vis)));
+    j2_obj_set_c(vm, cs, "opacity", j2_v_str(j2_str_c(vm, opac)));
+    j2_obj_set_c(vm, cs, "color", j2_v_str(j2_str_c(vm, col)));
+    if (argc && args[0].kind == J2_OBJ && vm->doc) {
+      struct j2_obj *el = (struct j2_obj *)args[0].u.ptr;
+      size_t soff = 0u, slen = 0u;
+      if (vm->hooks.get_computed_style && el->dom_node != CAPY_DOM_NONE &&
+          el->dom_node < vm->doc->node_count) {
+        struct wa_style_emit_ctx ectx;
+        ectx.vm = vm;
+        ectx.cs = cs;
+        used_hook = vm->hooks.get_computed_style(
+            vm->hooks.user_ctx, el->dom_node, wa_emit_style_cb, &ectx);
+      }
+      if (!used_hook && el->dom_node != CAPY_DOM_NONE &&
+          el->dom_node < vm->doc->node_count &&
+          capy_dom_find_attr(vm->doc, &vm->doc->nodes[el->dom_node], "style", &soff, &slen)) {
+        const char *st = vm->doc->strings + soff;
+        size_t p = 0u;
+        while (p < slen) {
+          size_t ns, ne, vs, ve;
+          while (p < slen && (st[p] == ' ' || st[p] == ';')) p++;
+          ns = p;
+          while (p < slen && st[p] != ':' && st[p] != ';') p++;
+          ne = p;
+          if (p >= slen || st[p] != ':') { while (p < slen && st[p] != ';') p++; continue; }
+          vs = ++p;
+          while (p < slen && st[p] != ';') p++;
+          ve = p;
+          while (ns < ne && st[ns] == ' ') ns++;
+          while (ne > ns && st[ne - 1u] == ' ') ne--;
+          while (vs < ve && st[vs] == ' ') vs++;
+          while (ve > vs && st[ve - 1u] == ' ') ve--;
+          if (ne > ns && ve > vs) {
+            char pk[48];
+            size_t kn = (ne - ns) < 47u ? (ne - ns) : 47u;
+            memcpy(pk, st + ns, kn);
+            pk[kn] = '\0';
+            j2_obj_set_c(vm, cs, pk, j2_v_str(j2_str_new(vm, st + vs, ve - vs)));
+          }
+        }
+      }
+    }
     return j2_v_obj(cs);
   }
   case J2N_GET_SELECTION: {

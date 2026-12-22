@@ -52,6 +52,12 @@ typedef int (*j2_rect_fn)(void *ctx, size_t dom_node, int32_t *x, int32_t *y,
 typedef int (*j2_cookie_get_fn)(void *ctx, char *out, size_t cap);
 typedef void (*j2_cookie_set_fn)(void *ctx, const char *hdr_line);
 
+/* Optional computed style query hook for window.getComputedStyle(el). */
+typedef void (*j2_style_emit_fn)(void *emit_ctx, const char *prop,
+                                 const char *val);
+typedef int (*j2_computed_style_fn)(void *ctx, size_t dom_node,
+                                    j2_style_emit_fn emit, void *emit_ctx);
+
 struct j2_hooks {
   j2_alloc_fn alloc;
   j2_free_fn free;
@@ -65,6 +71,7 @@ struct j2_hooks {
   j2_rect_fn get_rect;
   j2_cookie_get_fn cookie_get;
   j2_cookie_set_fn cookie_set;
+  j2_computed_style_fn get_computed_style;
   void *user_ctx;
 };
 
@@ -160,6 +167,8 @@ struct j2_obj {
   uint8_t is_textenc;
   uint8_t is_textdec;
   uint8_t is_domparser;
+  uint8_t is_shadow_root;
+  uint8_t is_custom_elements;
   uint8_t mse_id;
   uint8_t is_event;
   uint8_t ev_prevented;
@@ -279,6 +288,7 @@ struct j2_timer {
 #define J2_MSE_MAX_SLOTS 8u
 #define J2_MSE_SLOT_CAP (8u * 1024u * 1024u)
 #define J2_PENDING_SCRIPTS_MAX 16u
+#define J2_SHADOW_HOSTS_MAX 32u
 
 struct j2_mse_slot {
   int active;
@@ -376,6 +386,9 @@ struct j2_vm {
   char clipboard[2048];
   char selection_text[1024];
   size_t selection_node;
+  size_t shadow_sr_nodes[J2_SHADOW_HOSTS_MAX];
+  size_t shadow_host_nodes[J2_SHADOW_HOSTS_MAX];
+  size_t shadow_host_count;
   size_t active_edit_node;
   size_t edit_text_node, edit_offset; /* UTF-8 byte offset within one text leaf */
   int edit_busy;
@@ -401,6 +414,7 @@ int j2_init(struct j2_vm *vm, struct capy_dom_doc *doc, const char *page_url,
             const struct j2_hooks *hooks);
 void j2_destroy(struct j2_vm *vm);
 int j2_eval(struct j2_vm *vm, const char *src, size_t len, struct j2_val *out);
+int j2_run_inline_scripts(struct j2_vm *vm);
 int j2_run_page_scripts(struct j2_vm *vm);
 int j2_tick(struct j2_vm *vm, uint64_t now_ms);
 int j2_dispatch_key(struct j2_vm *vm, const char *type, const char *key,
@@ -627,6 +641,7 @@ enum j2_nat_id {
   J2N_DOM_GET_BY_ID,
   J2N_EVENT_CTOR, J2N_CUSTOM_EVENT_CTOR, J2N_EVENT_TARGET_CTOR,
   J2N_HEADERS_CTOR, J2N_USP_CTOR, J2N_DOM_PARSER_CTOR,
+  J2N_DOM_PARSER_QS, J2N_DOM_PARSER_GEBI,
   J2N_MUT_OBS_CTOR, J2N_RESIZE_OBS_CTOR, J2N_INTER_OBS_CTOR,
   J2N_MEDIA_SOURCE_CTOR, J2N_MS_IS_SUPPORTED,
   J2N_URL_CREATE_OBJ, J2N_URL_REVOKE_OBJ,

@@ -71,6 +71,8 @@ struct capy_dl_px_node {
   int underline;
   uint32_t media_flags;
   int is_fixed;
+  int is_sticky;
+  int32_t sticky_top;
 };
 
 struct capy_dl_px {
@@ -92,10 +94,10 @@ struct capy_dl_px {
    * must preserve sibling data without growing the ring-3 stack per level. */
   union {
     struct {
-      uint16_t kids[64], start[64];
-      int32_t width[64], height[64];
+      uint16_t kids[128], start[128];
+      int32_t width[128], height[128];
     } flex;
-    size_t rows[64];
+    size_t rows[128];
     struct {
       int32_t width[CAPY_STYLE_MAX_GRID_COLS], x[CAPY_STYLE_MAX_GRID_COLS];
     } grid;
@@ -110,6 +112,11 @@ typedef uint32_t (*capy_measure_text_fn)(const char *text, size_t len,
  * Returns 1 and fills *w and *h if already decoded, 0 otherwise. */
 typedef int (*capy_image_size_fn)(void *ctx, const char *src, size_t src_len,
                                   uint32_t *w, uint32_t *h);
+
+/* Shared hit-test matching browser_render_px clip, scroll, sticky/fixed, and
+ * z-index paint order. Returns topmost matching dom_node or CAPY_DOM_NONE. */
+size_t capy_dl_px_hit_test(const struct capy_dl_px *dl, int32_t scroll_y,
+                           int32_t px, int32_t py);
 
 /* Lay out DOM + computed styles into pixel display list `out`. */
 int capy_layout_px_ex(const struct capy_dom_doc *dom,

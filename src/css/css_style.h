@@ -13,14 +13,15 @@
 
 #include "dom.h"
 
-#define CAPY_STYLE_MAX_RULES 4096u
-#define CAPY_STYLE_MAX_DECLS 16384u
+#define CAPY_STYLE_MAX_RULES 8192u
+#define CAPY_STYLE_MAX_DECLS 24576u
 #define CAPY_STYLE_STRING_ARENA 524288u
 #define CAPY_STYLE_MAX_VARS 256u
-#define CAPY_STYLE_MAX_GRID_COLS 12u
+#define CAPY_STYLE_MAX_GRID_COLS 16u
 #define CAPY_STYLE_MAX_SEL_PARTS 8u
 #define CAPY_STYLE_MAX_BG_URLS 64u
 #define CAPY_STYLE_BG_URL_MAX 512u
+#define CAPY_STYLE_MAX_HITS 256u
 
 enum capy_display_kind {
   CAPY_DISP_BLOCK = 0,
@@ -40,7 +41,8 @@ enum capy_pos_kind {
   CAPY_POS_STATIC = 0,
   CAPY_POS_RELATIVE,
   CAPY_POS_ABSOLUTE,
-  CAPY_POS_FIXED
+  CAPY_POS_FIXED,
+  CAPY_POS_STICKY
 };
 
 enum capy_flex_dir {
@@ -160,6 +162,7 @@ struct capy_style_computed {
   int text_overflow_ellipsis;
   int list_style_none;
   int32_t z_index;
+  uint8_t var_cycle_hit;
 };
 
 struct capy_style_decl {
@@ -196,11 +199,26 @@ struct capy_style_sheet {
   size_t focus_node;
 };
 
+struct capy_style_match_hit {
+  size_t rule_idx;
+  uint32_t spec;
+  uint32_t order;
+};
+
+struct capy_style_scoped_var {
+  char name[40];
+  char value[96];
+};
+
 struct capy_style_tree {
   struct capy_style_computed styles[CAPY_DOM_MAX_NODES];
   size_t node_count;
   char bg_urls[CAPY_STYLE_MAX_BG_URLS][CAPY_STYLE_BG_URL_MAX];
   size_t bg_url_count;
+  /* Reusable traversal scratch (keeps ring-3 stack tiny across deep trees). */
+  struct capy_style_match_hit hits[CAPY_STYLE_MAX_HITS];
+  struct capy_style_scoped_var scoped_vars[CAPY_STYLE_MAX_VARS];
+  size_t scoped_var_count;
 };
 
 /* Reset & parse CSS3 stylesheet (evaluates @media against viewport). */
@@ -238,5 +256,10 @@ void capy_style_apply_inline_str(const struct capy_style_sheet *sheet,
                                  struct capy_style_computed *st,
                                  const char *css_text, size_t len,
                                  uint32_t vp_w, uint32_t vp_h);
+
+/* Emit computed CSS property name/value pairs (for window.getComputedStyle). */
+typedef void (*capy_style_emit_fn)(void *ctx, const char *prop, const char *val);
+void capy_style_emit_computed(const struct capy_style_computed *st,
+                              capy_style_emit_fn emit, void *ctx);
 
 #endif /* CAPY_CSS_STYLE_H */
