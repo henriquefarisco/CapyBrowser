@@ -1,7 +1,7 @@
 # CapyBrowser — Roadmap (curto, médio e longo prazo rumo ao CapyOS 1.0)
 
 **Status:** planejamento de produto/engenharia alinhado à Etapa 16B (Navegador Web Autônomo 1.0). Subordinado aos documentos de contrato (`compatibility.md` e matriz cross-repo do CapyOS).
-**Versão atual:** `0.8.1` (core textual publicado desde `v0.6.0`; pipeline gráfico com `<video>`/`<source>`, `data:image/`, CSS `background` e `CapyJS` DOM/mídia sandboxed com `capy-js-dom-bridge v1`; trilha ativa `v2+` / `1.0` com HTML5, CSS3 Flexbox/Grid, `CapyJS 2.0` ES6+, streaming A/V e edição produtiva).
+**Versão atual:** `0.8.2` (core textual publicado desde `v0.6.0`; pipeline gráfico com `<video>`/`<source>`, `data:image/`, CSS `background` e `CapyJS` DOM/mídia sandboxed com `capy-js-dom-bridge v1`; trilha ativa `v2+` / `1.0` com HTML5, CSS3 Flexbox/Grid, `CapyJS 2.0` ES6+, streaming A/V e edição produtiva).
 **Pin CapyOS:** `0.16.1+20261221` (ver [`compatibility.md`](compatibility.md)).
 **Política de gate:** `make validate` e `make release-check` são offline e
 rodam localmente/na CI. A verificação de tag, GitHub Release, assets e índice é
