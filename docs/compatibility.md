@@ -1,17 +1,17 @@
 # CapyBrowser compatibility and integration contract
 
-CapyBrowser owns the **portable browser-core logic** (URL parsing,
-HTML-to-text, static HTML/CSS parse, versioned display-list and page pipeline). CapyBrowser
-modules must remain portable browser-core logic and must not depend
-on CapyOS runtime internals.
+CapyBrowser owns the **portable, generic web-standards browser-core logic** (URL parsing,
+HTML-to-text, HTML5 DOM parse, CSS3 cascade/layout, versioned display-list, `CapyJS` runtime,
+forms, download orchestration, and session privacy). CapyBrowser modules must remain portable
+and must not depend on CapyOS kernel internals, Linux/macOS/Windows runtimes, or site-specific logic.
 
 ## CapyOS reference version
 
-- CapyOS core pinned for this contract: `0.10.0-alpha.2+20260904`
+- CapyOS core pinned for this contract: `0.16.1+20261221`
 - Authoritative cross-repo matrix: [`CapyOS/docs/reference/integration/compatibility-matrix.md`](../../CapyOS/docs/reference/integration/compatibility-matrix.md)
 - Canonical manifest format consumed by the in-tree adapter: [`CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md`](../../CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md)
 - Manual deploy runbook: [`CapyOS/docs/operations/manual-module-deploy-runbook.md`](../../CapyOS/docs/operations/manual-module-deploy-runbook.md)
-- Current cross-repo audit: [`CapyOS/docs/reference/integration/compatibility-audit-2026-06-11.md`](../../CapyOS/docs/reference/integration/compatibility-audit-2026-06-11.md)
+- External architectural reference oracle: `/home/henrique/src/firefox-ref` (read-only technical/WPT fixture reference only; zero runtime coupling)
 
 ## Authoritative CapyOS references
 
@@ -538,9 +538,9 @@ auto-follows non-HTTPS redirects.
 | Maximum parse time per page | configurable per integration stage (alpha target: 2 s) | CapyBrowser |
 | Maximum layout depth | bounded by widget core constraints | CapyBrowser |
 | Image decode budget | bounded by `capy-codec-image` limits | CapyCodecs |
-| Maximum download size | declared-length check fail-closed (M4a); stream enforcement planned | CapyBrowser (enforce) + CapyOS (storage quota) |
+| Maximum download size | declared-length check fail-closed (M4a); streaming host sink (1.0) | CapyBrowser (enforce) + CapyOS (CapyFS v3 quota) |
 | Maximum derived filename length | bounded to 255 bytes (`CAPY_DOWNLOAD_FILENAME_MAX`, M4a) | CapyBrowser |
-| Capy package payload | ≤ 8 MiB (`CAPYPKG_PAYLOAD_MAX` / `HTTP_MAX_RESPONSE_SIZE`) | CapyOS adapter |
+| Capy package / disk-backed payload | streaming delivery via `CapyFS v3`; `release_gate.py` `MAX_PACKAGE_BYTES = 256 MiB` (legacy 8 MiB monolithic cap lifted) | CapyOS adapter + release gate |
 
 ## Download surface (decision core implemented; streaming additive, Etapa 7)
 
@@ -726,7 +726,7 @@ The key requirements that affect CapyBrowser are:
 
 - `payload_url` must be HTTPS only;
 - `payload_sha256` must be lowercase 64 hex of the published artifact;
-- `payload_size` ≤ 1 MiB during the alpha streaming-buffer window;
+- `payload_size`: no fixed `1 MiB` / `8 MiB` monolithic cap in Etapa 16B+; payloads stream incrementally onto encrypted `CapyFS v3` bounded only by filesystem/container quota and `release_gate.py` `MAX_PACKAGE_BYTES` (`256 MiB`);
 - `name` must match the alphabet `[a-zA-Z0-9._-]`; suggested canonical
   names: `org.capyos.browser.text` (Etapa 6) and
   `org.capyos.browser.core` (Etapa 7); the `Makefile` emits each name via
@@ -785,3 +785,13 @@ libc heap requirements to `capy-browser-core`.
   `appendChild`, `.className`, `.src`, string `.length`, and `<video>`
   `.play()` / `.pause()` / `.paused` while keeping dangerous tags (`script`,
   `iframe`, etc.), `data:text/html`, and hostile prototypes fail-closed.
+
+## Autonomous 1.0 Additive Surfaces (`capy-browser-core` v2+ — Etapa 16B)
+
+To support full daily web productivity through `CapyOS 1.0` without any site-specific code, CAPTCHA bypass, or external OS coupling:
+
+- **Generic OS vs. Generic Web Standards Boundary:** `CapyBrowser` implements generic web standards only. `CapyOS` provides `capy-container-v1` per-origin isolation, `capy_mmap` arenas, encrypted `CapyFS v3` disk-backed ELF loading (`/system/bin/capybrowser.elf`, `/system/share/fonts/noto_sans.bin`), TCP/TLS/HTTP/cookies/CORS, compositor/clipboard/UTF-8 IME, and streaming audio PCM ring-buffers.
+- **HTML5 Tree Builder & Dynamic Arena (`src/html/`):** implicit tag insertion, adoption-agency recovery, `<svg>`/`<canvas>`/`<video>`/`<audio>`/`<iframe>`/`<textarea>`/`<select>`/`[contenteditable]`, UTF-8 decoding + fallback, and host-injected `capy_mmap` / arena allocation replacing small static `CAPY_DOM_*` bounds.
+- **CSS3 Cascade & Layout (`src/css/`, `src/layout/`, `src/displaylist/`):** full combinators (` `, `>`, `+`, `~`), attribute & pseudo-class selectors (`:hover`, `:focus`, `:active`, `:first-child`, `:last-child`, `:nth-child()`, `:not()`, `:checked`, `:disabled`), `@media`, `@font-face`, CSS variables `var(--x, fallback)`, `calc()`/`min()`/`max()`/`clamp()`, `rem`/`em`/`%`/`vw`/`vh`/`px`, inline formatting context, **Flexbox**, **Grid**, `table`, `position: relative/absolute/fixed/sticky`, `z-index`, `overflow`, `transform`, `box-shadow`, gradients, `opacity`, `border-radius`, and additive `CAPY_DL_PX` support for clip/scroll containers, SVG paths/transforms, font weights/styles, cursor hints, and editable selection highlights.
+- **CapyJS 2.0 (ES6+/TS-compat) & Web APIs (`src/js/`):** lexical closures, `class`/`extends`/`super`, `Symbol`/iterators/`for..of`, generators, `Proxy`/`Reflect`, `WeakMap`/`WeakSet`, `ArrayBuffer`/`TypedArray`/`DataView`, `TextEncoder`/`TextDecoder`, `URL`/`URLSearchParams`, `Promise`/`async`/`await`, capture/target/bubble `Event` dispatch + input/keyboard/mouse/focus/clipboard events, `MutationObserver`/`ResizeObserver`/`IntersectionObserver`, `getBoundingClientRect()`, `getComputedStyle()`, `innerHTML`/`outerHTML`/`insertAdjacentHTML`, `Range`/`Selection` + `contentEditable`, `navigator.clipboard`, `fetch()`/`Request`/`Response`/`Headers`/`AbortController`/CORS, `FormData`, `XMLHttpRequest`, `WebSocket` hook, `requestAnimationFrame`, and complete `CanvasRenderingContext2D`.
+- **Additive Host Adapter Hooks (`src/adapter/host_adapter.h`):** Origin/CORS/Cookie/Storage callbacks, Clipboard/UTF-8 IME callbacks, proportional font metrics, and `MediaSource`/Range streaming callbacks routing to `CapyCodecs` (`H.264/VP8/VP9/AAC/Opus/Vorbis` over progressive/fMP4/WebM) and `CapyOS` PCM ring-buffer audio.

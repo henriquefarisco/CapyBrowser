@@ -47,6 +47,13 @@ static int lex_is_space(unsigned char c) {
 
 static int lex_is_digit(unsigned char c) { return c >= '0' && c <= '9'; }
 
+static int lex_hex_val(unsigned char c) {
+  if (c >= '0' && c <= '9') return (int)(c - '0');
+  if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+  if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+  return -1;
+}
+
 static int lex_is_ident_start(unsigned char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
          c == '$';
@@ -65,7 +72,9 @@ static enum capy_js_tok_kind lex_keyword(const char *s, size_t len) {
       {"let", TOK_KW_LET},         {"const", TOK_KW_CONST},
       {"var", TOK_KW_VAR},         {"if", TOK_KW_IF},
       {"else", TOK_KW_ELSE},       {"while", TOK_KW_WHILE},
-      {"for", TOK_KW_FOR},         {"function", TOK_KW_FUNCTION},
+      {"do", TOK_KW_DO},           {"for", TOK_KW_FOR},
+      {"switch", TOK_KW_SWITCH},   {"case", TOK_KW_CASE},
+      {"default", TOK_KW_DEFAULT}, {"function", TOK_KW_FUNCTION},
       {"return", TOK_KW_RETURN},   {"break", TOK_KW_BREAK},
       {"continue", TOK_KW_CONTINUE}, {"true", TOK_KW_TRUE},
       {"false", TOK_KW_FALSE},     {"null", TOK_KW_NULL},
@@ -78,10 +87,12 @@ static enum capy_js_tok_kind lex_keyword(const char *s, size_t len) {
   return TOK_IDENT;
 }
 
-static void lex_skip_ws_and_comments(struct capy_js_vm *vm) {
+static int lex_skip_ws_and_comments(struct capy_js_vm *vm) {
+  int saw_nl = 0;
   while (vm->pos < vm->src_len) {
     unsigned char c = (unsigned char)vm->src[vm->pos];
     if (lex_is_space(c)) {
+      if (c == '\n' || c == '\r') saw_nl = 1;
       vm->pos++;
       continue;
     }
@@ -96,11 +107,12 @@ static void lex_skip_ws_and_comments(struct capy_js_vm *vm) {
         vm->pos += 2u;
         while (vm->pos + 1u < vm->src_len &&
                !(vm->src[vm->pos] == '*' && vm->src[vm->pos + 1u] == '/')) {
+          if (vm->src[vm->pos] == '\n' || vm->src[vm->pos] == '\r') saw_nl = 1;
           vm->pos++;
         }
         if (vm->pos + 1u >= vm->src_len) {
           vm->pos = vm->src_len;
-          return;
+          return saw_nl;
         }
         vm->pos += 2u;
         continue;
@@ -108,6 +120,7 @@ static void lex_skip_ws_and_comments(struct capy_js_vm *vm) {
     }
     break;
   }
+  return saw_nl;
 }
 
 static void lex_string(struct capy_js_vm *vm, char quote) {
@@ -121,7 +134,7 @@ static void lex_string(struct capy_js_vm *vm, char quote) {
       vm->cur.text[out] = '\0';
       return;
     }
-    if (c == '\n' || c == '\r') {
+    if (quote != '`' && (c == '\n' || c == '\r')) {
       vm->cur.kind = TOK_ERROR;
       return;
     }
@@ -135,7 +148,19 @@ static void lex_string(struct capy_js_vm *vm, char quote) {
       if (esc == 'n') c = '\n';
       else if (esc == 't') c = '\t';
       else if (esc == 'r') c = '\r';
-      else c = esc;
+      else if (esc == '0') c = '\0';
+      else if (esc == 'x' && vm->pos + 1u < vm->src_len) {
+        int h0 = lex_hex_val((unsigned char)vm->src[vm->pos]);
+        int h1 = lex_hex_val((unsigned char)vm->src[vm->pos + 1u]);
+        if (h0 >= 0 && h1 >= 0) {
+          c = (char)((h0 << 4) | h1);
+          vm->pos += 2u;
+        } else {
+          c = esc;
+        }
+      } else {
+        c = esc;
+      }
     }
     if (out + 1u >= CAPY_JS_LEXEME_MAX) {
       vm->cur.kind = TOK_ERROR;
@@ -147,20 +172,86 @@ static void lex_string(struct capy_js_vm *vm, char quote) {
 }
 
 static void lex_number(struct capy_js_vm *vm) {
-  uint64_t val = 0;
   size_t start = vm->pos;
-  while (vm->pos < vm->src_len && lex_is_digit((unsigned char)vm->src[vm->pos])) {
-    uint64_t d = (uint64_t)(vm->src[vm->pos] - '0');
-    if (val > (9223372036854775807ULL - d) / 10ULL) {
+  uint64_t ival = 0;
+  int int_overflow = 0;
+  int is_float = 0;
+
+  /* Hex integer literal: 0x... / 0X... */
+  if (vm->src[vm->pos] == '0' && vm->pos + 1u < vm->src_len &&
+      (vm->src[vm->pos + 1u] == 'x' || vm->src[vm->pos + 1u] == 'X')) {
+    int digits = 0;
+    vm->pos += 2u;
+    while (vm->pos < vm->src_len) {
+      int hv = lex_hex_val((unsigned char)vm->src[vm->pos]);
+      if (hv < 0) break;
+      digits = 1;
+      if (ival > (9223372036854775807ULL - (uint64_t)hv) / 16ULL) {
+        int_overflow = 1;
+      } else {
+        ival = (ival << 4) | (uint64_t)hv;
+      }
+      vm->pos++;
+    }
+    if (!digits || int_overflow) {
       vm->cur.kind = TOK_ERROR;
       return;
     }
-    val = val * 10ULL + d;
+    vm->cur.kind = TOK_INT;
+    vm->cur.int_val = (int64_t)ival;
+    vm->cur.float_val = (double)ival;
+    vm->cur.len = vm->pos - start;
+    return;
+  }
+
+  while (vm->pos < vm->src_len && lex_is_digit((unsigned char)vm->src[vm->pos])) {
+    uint64_t d = (uint64_t)(vm->src[vm->pos] - '0');
+    if (ival > (9223372036854775807ULL - d) / 10ULL) {
+      int_overflow = 1;
+    } else {
+      ival = ival * 10ULL + d;
+    }
     vm->pos++;
   }
-  vm->cur.kind = TOK_INT;
-  vm->cur.int_val = (int64_t)val;
+  if (vm->pos < vm->src_len && vm->src[vm->pos] == '.' &&
+      (vm->pos > start || (vm->pos + 1u < vm->src_len &&
+                           lex_is_digit((unsigned char)vm->src[vm->pos + 1u])))) {
+    is_float = 1;
+    vm->pos++;
+    while (vm->pos < vm->src_len &&
+           lex_is_digit((unsigned char)vm->src[vm->pos])) {
+      vm->pos++;
+    }
+  }
+  if (vm->pos < vm->src_len &&
+      (vm->src[vm->pos] == 'e' || vm->src[vm->pos] == 'E')) {
+    size_t ep = vm->pos + 1u;
+    if (ep < vm->src_len && (vm->src[ep] == '+' || vm->src[ep] == '-')) ep++;
+    if (ep < vm->src_len && lex_is_digit((unsigned char)vm->src[ep])) {
+      is_float = 1;
+      vm->pos = ep;
+      while (vm->pos < vm->src_len &&
+             lex_is_digit((unsigned char)vm->src[vm->pos])) {
+        vm->pos++;
+      }
+    }
+  }
   vm->cur.len = vm->pos - start;
+  if (!is_float && !int_overflow) {
+    vm->cur.kind = TOK_INT;
+    vm->cur.int_val = (int64_t)ival;
+    vm->cur.float_val = (double)ival;
+  } else {
+    int ok = 0;
+    double dv = capy_js_parse_float_str(vm->src + start, vm->cur.len, &ok);
+    if (!ok) {
+      vm->cur.kind = TOK_ERROR;
+      return;
+    }
+    vm->cur.kind = TOK_FLOAT;
+    vm->cur.float_val = dv;
+    vm->cur.int_val = (int64_t)dv;
+  }
 }
 
 static enum capy_js_tok_kind lex_punct(struct capy_js_vm *vm, char c) {
@@ -172,26 +263,44 @@ static enum capy_js_tok_kind lex_punct(struct capy_js_vm *vm, char c) {
     case ')': return TOK_RPAREN;
     case '{': return TOK_LBRACE;
     case '}': return TOK_RBRACE;
+    case '[': return TOK_LBRACKET;
+    case ']': return TOK_RBRACKET;
     case ';': return TOK_SEMI;
     case ',': return TOK_COMMA;
     case '.': return TOK_DOT;
     case '?': return TOK_QUESTION;
     case ':': return TOK_COLON;
-    case '*': return TOK_STAR;
-    case '/': return TOK_SLASH;
-    case '%': return TOK_PERCENT;
+    case '~': return TOK_TILDE;
+    case '^':
+      if (n1 == '=') { vm->pos++; return TOK_CARET_ASSIGN; }
+      return TOK_CARET;
+    case '*':
+      if (n1 == '=') { vm->pos++; return TOK_STAR_ASSIGN; }
+      return TOK_STAR;
+    case '/':
+      if (n1 == '=') { vm->pos++; return TOK_SLASH_ASSIGN; }
+      return TOK_SLASH;
+    case '%':
+      if (n1 == '=') { vm->pos++; return TOK_PERCENT_ASSIGN; }
+      return TOK_PERCENT;
     case '=':
       if (n1 == '=' && n2 == '=') { vm->pos += 2u; return TOK_STRICT_EQ; }
       if (n1 == '=') { vm->pos++; return TOK_EQ; }
+      if (n1 == '>') { vm->pos++; return TOK_ARROW; }
       return TOK_ASSIGN;
     case '!':
       if (n1 == '=' && n2 == '=') { vm->pos += 2u; return TOK_STRICT_NE; }
       if (n1 == '=') { vm->pos++; return TOK_NE; }
       return TOK_BANG;
     case '<':
+      if (n1 == '<' && n2 == '=') { vm->pos += 2u; return TOK_LSHIFT_ASSIGN; }
+      if (n1 == '<') { vm->pos++; return TOK_LSHIFT; }
       if (n1 == '=') { vm->pos++; return TOK_LE; }
       return TOK_LT;
     case '>':
+      if (n1 == '>' && n2 == '>') { vm->pos += 2u; return TOK_URSHIFT; }
+      if (n1 == '>' && n2 == '=') { vm->pos += 2u; return TOK_RSHIFT_ASSIGN; }
+      if (n1 == '>') { vm->pos++; return TOK_RSHIFT; }
       if (n1 == '=') { vm->pos++; return TOK_GE; }
       return TOK_GT;
     case '+':
@@ -204,31 +313,37 @@ static enum capy_js_tok_kind lex_punct(struct capy_js_vm *vm, char c) {
       return TOK_MINUS;
     case '&':
       if (n1 == '&') { vm->pos++; return TOK_AND_AND; }
-      return TOK_ERROR;
+      if (n1 == '=') { vm->pos++; return TOK_AMP_ASSIGN; }
+      return TOK_AMP;
     case '|':
       if (n1 == '|') { vm->pos++; return TOK_OR_OR; }
-      return TOK_ERROR;
+      if (n1 == '=') { vm->pos++; return TOK_PIPE_ASSIGN; }
+      return TOK_PIPE;
     default: return TOK_ERROR;
   }
 }
 
 void capy_js_lex_next(struct capy_js_vm *vm) {
   unsigned char c;
-  lex_skip_ws_and_comments(vm);
+  int saw_nl = lex_skip_ws_and_comments(vm);
   vm->cur.start = vm->pos;
   vm->cur.len = 0;
+  vm->cur.had_newline = saw_nl;
   vm->cur.int_val = 0;
+  vm->cur.float_val = 0.0;
   vm->cur.text[0] = '\0';
   if (vm->pos >= vm->src_len) {
     vm->cur.kind = TOK_EOF;
     return;
   }
   c = (unsigned char)vm->src[vm->pos];
-  if (c == '"' || c == '\'') {
+  if (c == '"' || c == '\'' || c == '`') {
     lex_string(vm, (char)c);
     return;
   }
-  if (lex_is_digit(c)) {
+  if (lex_is_digit(c) ||
+      (c == '.' && vm->pos + 1u < vm->src_len &&
+       lex_is_digit((unsigned char)vm->src[vm->pos + 1u]))) {
     lex_number(vm);
     return;
   }

@@ -1,76 +1,38 @@
 # CapyBrowser release readiness
 
-Snapshot: 2026-09-04. Target: `0.6.8`, pinned to CapyOS
-`0.10.0-alpha.1+20260903`.
+Snapshot: 2026-12-21. Current release: `0.8.1`, pinned to CapyOS
+`0.16.1+20261221`.
 
 ## Completion
 
 | Scope | Completion | Meaning |
 |---|---:|---|
-| Local `0.6.8` release implementation | 100% | Source, tests, HTTPS-linked build, both packages and deterministic offline gate pass. |
-| Publish/install readiness | 80% | Code is ready; GitHub Release assets, aggregate modules index and VM install smoke remain external. |
-| Static graphical browser core | 82% | Production page pipeline exists; runtime resource/form/download wiring and broader HTML/CSS remain. |
-| Modern dynamic-web browser | 30% | Static safe browsing works; JavaScript, dynamic DOM/events/fetch and full layout are later stages. |
+| `0.8.0` baseline (Etapas 6, 7, 12, 12B) | 100% | Source, unit/pipeline tests, HTTPS-linked host, deterministic packages, `CapyJS` v1 and `<video>`/`data:image/` pass. |
+| Autonomous 1.0 architecture & contracts | 100% | Clean OS vs. generic web-standards separation, lifted 8 MiB package gate (`256 MiB`), disk-backed `CapyFS v3` ELF model, and Firefox reference boundary (`/home/henrique/src/firefox-ref`) documented. |
+| Full HTML5 / CSS3 / `CapyJS 2.0` / Office editing (M4–M5) | Active (Etapa 16B) | HTML5 tree builder, CSS3 Flexbox/Grid/Vars/Fonts, ES6+/TS-compat JS, Observers, `fetch()`/CORS, `contentEditable`/Range/Selection, Canvas 2D, SVG. |
+| Streaming A/V, Auth/Cookies & 1.0 VM Parity (M6–M7) | Active (Etapa 16B) | fMP4/WebM streaming (`CapyCodecs`), PCM ring-buffer audio, RFC 6265 cookies/OAuth2, per-origin `capy-container-v1` tabs, and `>= 2048 MiB` QEMU/VMware parity gates. |
 
-These percentages intentionally measure different outcomes. Passing the local
-release gate does not claim parity with Chromium/Firefox-class dynamic sites.
+## Implemented and gated (`0.8.0`)
 
-## Implemented and gated
+- Production pipelines `capy_page_render()` and `capy_page_render_with_js()` compose HTML parse, CSS parse/cascade, layout, `CapyJS` execution, and display-list emission (`CAPY_DL_VIDEO` + `CAPY_DL_PX`).
+- Pure URL, HTML-to-text fallback (`CapyBrowse Text`), image codec adapter (`capy-codec-image`), download decision/sanitization, session privacy, and form submission cores are host-testable and allocation-clean.
+- `tools/release_gate.py` enforces `CapyOS/VERSION.yaml` active-channel pin alignment (`0.16.1+20261221`) and supports streaming-scale packages (`MAX_PACKAGE_BYTES = 256 MiB`, lifting the legacy 8 MiB monolithic cap).
+- Zero site-specific files, UAs, or CAPTCHA bypasses; zero Linux/macOS/Windows runtime dependencies.
 
-- One production API composes HTML parse, CSS parse/cascade, layout and
-  display-list generation.
-- Metadata/raw-text/inert elements are excluded from layout; scripts are never
-  executed and produce a visible `SCRIPT_BLOCKED` policy warning.
-- The libcurl host rejects non-2xx final status, aborts fixed-buffer overflow,
-  and uses the effective post-redirect URL for relative links, history and
-  Referer.
-- `make release-check` runs the complete deterministic suite, links the HTTPS
-  host, builds text/core packages twice and verifies canonical manifests,
-  hashes, paths and byte-for-byte reproducibility.
-- CI and CodeQL compile the real browser surfaces, including the libcurl host.
+## Etapa 16B / 1.0 Readiness Checklist
 
-## P0 before publishing/installing `0.6.8`
-
-1. Commit the reviewed tree and create the immutable `v0.6.8` tag from that
-   clean commit. Do not move/reuse `v0.6.6`: it already points to the pre-fix
-   source revision.
-2. Create the GitHub Release `v0.6.8` and upload the exact four artifacts
-   produced under `build/release-check/pass1/capypkg/`.
-3. Generate and publish one aggregate modules index containing both current
-   CapyBrowser descriptors plus compatible current dependencies. The current
-   CapyOS default index still points to the legacy browser-core `0.0.5`.
-4. Run `make release-check-remote MODULES_INDEX_URL=<versioned-https-url>`; it
-   must verify tag, Release, bytes, hashes, sizes and both index entries.
-5. Only after step 4, update the CapyOS `modules_index` pin/URL and run its
-   version/release gates.
-6. Run repeated full-profile installs in the supported VM with real egress,
-   including clean install, retry after injected failure and reboot activation.
-
-## P1 static-browser product work
-
-- Wire `capy_page_render()` into the CapyOS desktop page lifecycle.
-- Add the resource loader for linked CSS/images with origin, budget and cache
-  policy; re-run layout when a supported resource becomes available.
-- Connect form controls and GET/POST submission to the host adapter.
-- Replace buffered downloads with quota-aware, atomic streaming and cleanup.
-- Enforce private-session cookies/cache/storage and transport behavior.
-- Expand HTML tree recovery, CSS selectors/box model/inline flow, UTF-8 error
-  handling and IDNA.
-- Add sanitizer/fuzzer jobs and a deterministic corpus of representative sites.
-
-## P2 dynamic modern web
-
-JavaScript execution, mutable DOM, events, timers, Fetch/XHR, reflow and a
-sandboxed process model remain the long-term Stage 12+ track. They must not be
-silently enabled inside the `0.6.x` static-engine contract.
+1. **Code layout hygiene:** keep every `.c` file in `CapyBrowser/{src,include,tests}`, `CapyCodecs/{src,include,tests}`, and `CapyOS/{src,include,tests,tools,userland}` `<= 900` lines (`audit_source_layout.py --strict`).
+2. **HTML5 & CSS3 parity (M4):** complete HTML5 tree builder, Flexbox, Grid, positioning, `@media`, `@font-face`, CSS variables, and `CAPY_DL_PX` clip/scroll/SVG/editing support against Firefox reference fixtures.
+3. **`CapyJS 2.0` & Web APIs (M5):** full ES6+/TS-compat runtime, DOM `Event` capture/bubble, `MutationObserver`/`ResizeObserver`/`IntersectionObserver`, `fetch()`/CORS/XHR, `Range`/`Selection`/`contentEditable`, clipboard, and `CanvasRenderingContext2D`.
+4. **Disk-backed runtime & streaming media/auth (M3/M6):** run `/system/bin/capybrowser.elf` + `/system/share/fonts/noto_sans.bin` from encrypted `CapyFS v3` using demand-paged `capy_mmap` arenas (no monolithic `.bss` or 8 MiB / `0x04000000` caps), progressive/fMP4/WebM streaming with continuous PCM audio, and persistent RFC 6265 cookies + BearSSL TLS.
+5. **End-to-end parity & VM acceptance (M7):** pass `make -C CapyBrowser validate release-check`, `CapyCodecs`/`CapyUI`/`CapyOS` suites, `compare_firefox_capy.py` (`>= 2048 MiB` RAM), and VMware + UEFI + E1000 gates covering Acid Web Test, real search/image/streaming-video/SPA thermometer sites, controlled OAuth/cookie login, and Office-style rich editing.
 
 ## Release commands
 
 ```sh
+make validate
+make test-net
 make release-check
 make release-check-remote \
   MODULES_INDEX_URL=https://example.invalid/versioned/modules-index.txt
 ```
-
-The second command is deliberately remote and fail-closed. It is expected to
-fail until the Release and aggregate index have actually been published.

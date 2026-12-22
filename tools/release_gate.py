@@ -22,8 +22,8 @@ from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 
-MAX_PACKAGE_BYTES = 8 * 1024 * 1024
-MAX_HTTP_BYTES = 16 * 1024 * 1024
+MAX_PACKAGE_BYTES = 256 * 1024 * 1024
+MAX_HTTP_BYTES = 256 * 1024 * 1024
 DEFAULT_REPOSITORY = "henriquefarisco/CapyBrowser"
 
 PACKAGES = {
@@ -80,24 +80,41 @@ def one_match(pattern: str, text: str, label: str) -> str:
     return matches[0]
 
 
+def capyos_active_channel(version_yaml: Path) -> str:
+    version_h = version_yaml.parent / "include" / "core" / "version.h"
+    if version_h.is_file():
+        match = re.search(
+            r'^\s*#define\s+CAPYOS_VERSION_CHANNEL\s+"([^"]+)"',
+            read_utf8(version_h),
+            flags=re.MULTILINE,
+        )
+        if match:
+            return match.group(1)
+    return "stable"
+
+
 def capyos_extended_version(version_yaml: Path) -> str:
+    channel = capyos_active_channel(version_yaml)
     lines = read_utf8(version_yaml).splitlines()
     in_channels = False
-    in_alpha = False
+    in_channel = False
     for line in lines:
         if line == "channels:":
             in_channels = True
             continue
-        if in_channels and line == "  alpha:":
-            in_alpha = True
+        if in_channels and line == f"  {channel}:":
+            in_channel = True
             continue
-        if in_alpha and line.startswith("  ") and not line.startswith("    "):
+        if in_channel and line.startswith("  ") and not line.startswith("    "):
             break
-        if in_alpha and line.startswith("    extended:"):
+        if in_channel and line.startswith("    extended:"):
             value = line.split(":", 1)[1].strip().strip("\"'")
-            require(bool(value), f"empty channels.alpha.extended in {version_yaml}")
+            require(
+                bool(value),
+                f"empty channels.{channel}.extended in {version_yaml}",
+            )
             return value
-    raise GateError(f"cannot locate channels.alpha.extended in {version_yaml}")
+    raise GateError(f"cannot locate channels.{channel}.extended in {version_yaml}")
 
 
 def check_metadata(root: Path) -> tuple[str, str]:

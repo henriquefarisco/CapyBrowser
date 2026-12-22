@@ -15,10 +15,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Arena capacities (alpha; configurable per integration stage). */
-#define CAPY_DOM_MAX_NODES 1024u
-#define CAPY_DOM_MAX_ATTRS 1024u
-#define CAPY_DOM_STRING_ARENA 65536u
+/* Arena capacities for modern web documents (Etapa 16B / P07). */
+#define CAPY_DOM_MAX_NODES 16384u
+#define CAPY_DOM_MAX_ATTRS 24576u
+#define CAPY_DOM_STRING_ARENA (6u * 1024u * 1024u)
 #define CAPY_DOM_MAX_DEPTH 128u
 #define CAPY_DOM_TAG_MAX 32u
 
@@ -99,6 +99,18 @@ struct capy_dom_doc {
  */
 int capy_html_parse(const char *html, size_t html_len, struct capy_dom_doc *doc);
 
+/* Enable scripting-dependent tokenization without executing any scripts. */
+int capy_html_parse_mode(const char *html, size_t html_len,
+                         struct capy_dom_doc *doc, int scripting_enabled);
+
+/* Shared HTML fragment parser used by innerHTML and DOMParser (P07). */
+int capy_html_parse_fragment(const char *html, size_t html_len,
+                             struct capy_dom_doc *doc, int scripting_enabled);
+
+/* Resources in template contents are inert until instantiated. */
+int capy_dom_in_template(const struct capy_dom_doc *doc, size_t idx);
+int capy_dom_in_svg(const struct capy_dom_doc *doc, size_t idx);
+
 /* Accessors (also usable by M2/M3 and tests). */
 const struct capy_dom_node *capy_dom_node_at(const struct capy_dom_doc *doc,
                                              size_t index);
@@ -155,6 +167,53 @@ size_t capy_dom_create_element(struct capy_dom_doc *doc, const char *tag,
  * already-attached children. Returns 1 on success, 0 otherwise. */
 int capy_dom_attach_child(struct capy_dom_doc *doc, size_t parent_idx,
                           size_t child_idx);
+
+/*
+ * Inspect <meta http-equiv="refresh" content="delay;url=..."> elements.
+ * Returns 1 if a valid safe redirect URL was found (writing delay to
+ * `delay_sec_out` if non-NULL and NUL-terminated URL to `url_out`), or 0 if
+ * none exists, the scheme is unsafe (javascript:/file:/data:/vbscript:/blob:),
+ * or the URL does not fit `url_cap`.
+ */
+int capy_dom_find_meta_refresh(const struct capy_dom_doc *dom,
+                               unsigned int *delay_sec_out, char *url_out,
+                               size_t url_cap);
+
+/* Bounded form inspection types for host-side GET/POST form submission. */
+#define CAPY_DOM_FORM_MAX_FIELDS 32u
+#define CAPY_DOM_FORM_NAME_MAX 64u
+#define CAPY_DOM_FORM_VAL_MAX 512u
+#define CAPY_DOM_FORM_ACTION_MAX 2048u
+
+struct capy_dom_form_field {
+  size_t dom_node;
+  char name[CAPY_DOM_FORM_NAME_MAX + 1];
+  char value[CAPY_DOM_FORM_VAL_MAX + 1];
+  char type[24];
+  int is_submit;
+};
+
+struct capy_dom_form_info {
+  size_t form_node;
+  char action[CAPY_DOM_FORM_ACTION_MAX + 1];
+  int is_post;
+  struct capy_dom_form_field fields[CAPY_DOM_FORM_MAX_FIELDS];
+  size_t field_count;
+};
+
+/* Find the nearest enclosing <form> element (or `node_idx` itself if it is a
+ * <form>). Returns CAPY_DOM_NONE if none exists. */
+size_t capy_dom_find_enclosing_form(const struct capy_dom_doc *doc,
+                                    size_t node_idx);
+
+/* Collect form metadata (action, method) and submittable fields (<input>,
+ * <textarea>, <select>, and the activated submit button `submit_node` if any)
+ * for the form containing `form_or_control_node`. Returns 1 if a form or
+ * standalone named control was collected, 0 otherwise. */
+int capy_dom_collect_form_fields(const struct capy_dom_doc *doc,
+                                 size_t form_or_control_node,
+                                 size_t submit_node,
+                                 struct capy_dom_form_info *out);
 
 const char *capy_dom_warning_name(enum capy_dom_warning w);
 
