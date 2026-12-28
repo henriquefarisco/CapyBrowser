@@ -53,7 +53,8 @@ static void cs_apply_decl_ex(const struct capy_style_sheet *sh,
                           cs_eq_ci(val, vlen, "auto") ||
                           cs_eq_ci(val, vlen, "scroll");
   } else if (cs_eq_ci(prop, plen, "color")) {
-    if (capy_style_parse_color(val, vlen, &col)) st->color = col;
+    if (cs_eq_ci(val, vlen, "inherit") && tree) st->color = tree->cur_parent_color;
+    else if (capy_style_parse_color(val, vlen, &col)) st->color = col;
   } else if (cs_eq_ci(prop, plen, "background-color")) {
     if (capy_style_parse_color(val, vlen, &col)) { st->bg_color = col; st->has_gradient = 0; }
   } else if (cs_eq_ci(prop, plen, "background-size")) {
@@ -116,36 +117,69 @@ static void cs_apply_decl_ex(const struct capy_style_sheet *sh,
     else if (plen == 12u) side = 1;
     else if (plen == 13u) side = 2;
     else if (plen == 11u) side = 3;
-    if (cs_eq_ci(val, vlen, "none") || cs_eq_ci(val, vlen, "0")) {
+    if (cs_eq_ci(val, vlen, "none") || cs_eq_ci(val, vlen, "hidden") ||
+        cs_eq_ci(val, vlen, "0")) {
       int k;
       for (k = 0; k < 4; ++k) if (side < 0 || side == k) st->border_w[k] = 0;
+      if (side < 0) st->border_none = 1u;
     } else {
       const char *tp[16];
       size_t tl[16], n = capy_cs_split_tokens(val, vlen, tp, tl), i;
       int32_t bw = 1;
-      uint32_t bc = 0xFFCBD5E1u;
+      uint32_t bc = 0u;
+      int has_col = 0, has_none = 0;
       for (i = 0u; i < n; ++i) {
-        if (capy_cs_parse_len(tp[i], tl[i], st->font_size, vp_w, vp_h, &lv))
-          bw = capy_cs_len_to_px(lv);
-        else if (capy_style_parse_color(tp[i], tl[i], &col))
-          bc = col;
+        if (cs_eq_ci(tp[i], tl[i], "none") || cs_eq_ci(tp[i], tl[i], "hidden")) { has_none = 1; bw = 0; }
+        else if (capy_cs_parse_len(tp[i], tl[i], st->font_size, vp_w, vp_h, &lv)) bw = capy_cs_len_to_px(lv);
+        else if (capy_style_parse_color(tp[i], tl[i], &col)) { bc = col; has_col = 1; }
       }
+      if (has_none || bw <= 0) { if (side < 0) st->border_none = 1u; bw = 0; }
+      else if (side < 0) st->border_none = 0u;
       for (i = 0u; i < 4u; ++i) {
         if (side < 0 || side == (int)i) {
           st->border_w[i] = bw;
-          st->border_color[i] = bc;
+          if (has_col) { st->border_color[i] = bc; st->border_color_set = 1u; }
         }
       }
     }
+  } else if (cs_eq_ci(prop, plen, "border-style")) {
+    if (cs_eq_ci(val, vlen, "none") || cs_eq_ci(val, vlen, "hidden")) {
+      int k; for (k = 0; k < 4; ++k) st->border_w[k] = 0;
+      st->border_none = 1u;
+    } else st->border_none = 0u;
+  } else if (cs_eq_ci(prop, plen, "border-width") &&
+             capy_cs_parse_len(val, vlen, st->font_size, vp_w, vp_h, &lv)) {
+    int32_t bw = capy_cs_len_to_px(lv);
+    int k; for (k = 0; k < 4; ++k) st->border_w[k] = bw > 0 ? bw : 0;
+    st->border_none = (bw <= 0) ? 1u : 0u;
   } else if (cs_eq_ci(prop, plen, "border-color")) {
-    if (capy_style_parse_color(val, vlen, &col)) {
-      int k; for (k = 0; k < 4; ++k) st->border_color[k] = col;
+    const char *tp[16];
+    size_t tl[16], n = capy_cs_split_tokens(val, vlen, tp, tl);
+    uint32_t c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u;
+    if (n >= 1u && capy_style_parse_color(tp[0], tl[0], &c0)) {
+      c1 = c2 = c3 = c0;
+      if (n >= 2u && capy_style_parse_color(tp[1], tl[1], &c1)) c3 = c1;
+      if (n >= 3u) (void)capy_style_parse_color(tp[2], tl[2], &c2);
+      if (n >= 4u) (void)capy_style_parse_color(tp[3], tl[3], &c3);
+      st->border_color[0] = c0; st->border_color[1] = c1;
+      st->border_color[2] = c2; st->border_color[3] = c3;
+      st->border_color_set = 1u;
     }
   } else if (cs_eq_ci(prop, plen, "border-radius")) {
     if (capy_cs_parse_len(val, vlen, st->font_size, vp_w, vp_h, &lv)) {
-      int32_t r = capy_cs_len_to_px(lv);
-      st->border_radius = r > 0 ? r : 0;
+      if (lv.unit == CAPY_LEN_PCT) {
+        st->border_radius_pct = lv.value > 0 ? lv.value : 0;
+        st->border_radius = 0;
+      } else {
+        int32_t r = capy_cs_len_to_px(lv);
+        st->border_radius_pct = 0;
+        st->border_radius = r > 0 ? r : 0;
+      }
     }
+  } else if (cs_eq_ci(prop, plen, "float")) {
+    if (cs_eq_ci(val, vlen, "left")) st->float_dir = 1u;
+    else if (cs_eq_ci(val, vlen, "right")) st->float_dir = 2u;
+    else st->float_dir = 0u;
   } else if (cs_eq_ci(prop, plen, "box-shadow")) {
     if (cs_eq_ci(val, vlen, "none")) {
       st->has_shadow = 0;
@@ -364,6 +398,7 @@ static void cs_apply_decl_ex(const struct capy_style_sheet *sh,
     else if (cs_find_substr(val, vlen, "underline") != NULL) st->text_underline = 1;
   } else if (cs_eq_ci(prop, plen, "white-space")) {
     st->white_space_pre = cs_eq_ci(val, vlen, "pre") || cs_eq_ci(val, vlen, "pre-wrap");
+    st->white_space_wrap = cs_eq_ci(val, vlen, "pre-wrap");
     st->white_space_nowrap = cs_eq_ci(val, vlen, "nowrap");
   } else if (cs_eq_ci(prop, plen, "text-overflow")) {
     st->text_overflow_ellipsis = cs_eq_ci(val, vlen, "ellipsis");
@@ -373,7 +408,26 @@ static void cs_apply_decl_ex(const struct capy_style_sheet *sh,
   } else if (cs_eq_ci(prop, plen, "z-index")) {
     size_t p = 0u;
     (void)cs_parse_int(val, vlen, &p, &st->z_index);
+  } else if (cs_eq_ci(prop, plen, "transform")) {
+    capy_cs_parse_transform(val, vlen, st);
+  } else if (cs_eq_ci(prop, plen, "filter")) {
+    capy_cs_parse_filter(val, vlen, st);
+  } else if (cs_eq_ci(prop, plen, "animation") ||
+             cs_eq_ci(prop, plen, "animation-name") ||
+             cs_eq_ci(prop, plen, "animation-duration") ||
+             cs_eq_ci(prop, plen, "animation-delay") ||
+             cs_eq_ci(prop, plen, "animation-iteration-count")) {
+    capy_cs_parse_animation(prop, plen, val, vlen, st);
   }
+}
+
+void capy_cs_apply_decl_basic(const struct capy_style_sheet *sh,
+                              struct capy_style_tree *tree,
+                              struct capy_style_computed *st,
+                              const char *prop, size_t plen,
+                              const char *raw_val, size_t rlen,
+                              uint32_t vp_w, uint32_t vp_h) {
+  cs_apply_decl_ex(sh, tree, st, prop, plen, raw_val, rlen, vp_w, vp_h);
 }
 
 static void cs_apply_inline_tree(const struct capy_style_sheet *sheet,
@@ -446,6 +500,7 @@ static void cs_init_ua_defaults(const struct capy_dom_node *nd,
   st->text_align = parent ? parent->text_align : CAPY_TALIGN_LEFT;
   st->align_descendants = parent ? parent->align_descendants : CAPY_TALIGN_LEFT;
   st->white_space_pre = parent ? parent->white_space_pre : 0;
+  st->white_space_wrap = parent ? parent->white_space_wrap : 0;
   st->white_space_nowrap = parent ? parent->white_space_nowrap : 0;
   st->list_style_none = parent ? parent->list_style_none : 0;
   st->visibility_hidden = parent ? parent->visibility_hidden : 0;
@@ -574,15 +629,29 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
   size_t var_mark = out->scoped_var_count;
   size_t child;
 
-  cs_init_ua_defaults(nd, ps, st);
-  if (nd->type == CAPY_DOM_ELEMENT) cs_alignment_hints(dom, nd, st);
+  out->cur_parent_color = ps ? ps->color : 0xFF0F172Au; cs_init_ua_defaults(nd, ps, st);
+  if (nd->type == CAPY_DOM_ELEMENT) { size_t ho, hl; if (capy_dom_find_attr(dom, nd, "hidden", &ho, &hl) && !(hl == 11u && memcmp(dom->strings + ho, "until-found", 11u) == 0)) st->display = CAPY_DISP_NONE; cs_alignment_hints(dom, nd, st); }
 
   if (nd->type == CAPY_DOM_ELEMENT && sh) {
     size_t nhits = 0u, ri, i, j;
+    size_t pseudo_rules[2][16];
+    size_t pseudo_rcnt[2] = {0u, 0u};
     for (ri = 0u; ri < sh->rule_count; ++ri) {
       const struct capy_style_rule *r = &sh->rules[ri];
-      if (cs_match_selector_state(dom, idx, sh->strings + r->sel_off,
-                                  r->sel_len, sh->hover_node, sh->focus_node)) {
+      const char *sel = sh->strings + r->sel_off;
+      size_t base_len = r->sel_len;
+      int pk = cs_extract_pseudo_elem(sel, r->sel_len, &base_len);
+      if (pk > 0) {
+        int slot = pk - 1;
+        if (pseudo_rcnt[slot] < 16u &&
+            cs_match_selector_state(dom, idx, sel, base_len,
+                                    sh->hover_node, sh->focus_node)) {
+          pseudo_rules[slot][pseudo_rcnt[slot]++] = ri;
+        }
+        continue;
+      }
+      if (cs_match_selector_state(dom, idx, sel, r->sel_len,
+                                  sh->hover_node, sh->focus_node)) {
         if (nhits < CAPY_STYLE_MAX_HITS) {
           hits[nhits].rule_idx = ri;
           hits[nhits].spec = r->specificity;
@@ -670,6 +739,61 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
                            sh->viewport_w, sh->viewport_h);
       }
     }
+    /* Compute ::before (slot 0) and ::after (slot 1) generated content entries. */
+    for (i = 0u; i < 2u; ++i) {
+      if (pseudo_rcnt[i] == 0u || out->pseudo_count >= CAPY_STYLE_MAX_PSEUDO)
+        continue;
+      {
+        struct capy_style_computed pst = *st;
+        char cbuf[CAPY_STYLE_PSEUDO_CONTENT_MAX];
+        size_t clen = 0u;
+        int has_content = 0;
+        size_t pi, di;
+        pst.display = CAPY_DISP_INLINE;
+        pst.bg_color = 0u;
+        pst.has_gradient = 0;
+        pst.border_w[0] = pst.border_w[1] = pst.border_w[2] = pst.border_w[3] = 0;
+        pst.padding[0] = pst.padding[1] = pst.padding[2] = pst.padding[3] = 0;
+        pst.margin[0] = pst.margin[1] = pst.margin[2] = pst.margin[3] = 0;
+        pst.border_radius = 0;
+        for (pi = 0u; pi < pseudo_rcnt[i]; ++pi) {
+          const struct capy_style_rule *r = &sh->rules[pseudo_rules[i][pi]];
+          for (di = 0u; di < r->decl_count; ++di) {
+            const struct capy_style_decl *d = &sh->decls[r->decl_start + di];
+            const char *np = sh->strings + d->prop_off;
+            const char *vp = sh->strings + d->val_off;
+            if (cs_eq_ci(np, d->prop_len, "content")) {
+              has_content = capy_cs_eval_content(dom, nd, vp, d->val_len,
+                                                 cbuf, sizeof(cbuf), &clen);
+            } else {
+              cs_apply_decl_ex(sh, out, &pst, np, d->prop_len, vp, d->val_len,
+                               sh->viewport_w, sh->viewport_h);
+            }
+          }
+        }
+        if (has_content && pst.display != CAPY_DISP_NONE) {
+          struct capy_style_pseudo *ps_out = &out->pseudos[out->pseudo_count++];
+          memset(ps_out, 0, sizeof(*ps_out));
+          ps_out->owner_node = idx;
+          ps_out->is_after = (uint8_t)i;
+          memcpy(ps_out->content, cbuf, clen);
+          ps_out->content[clen] = '\0';
+          ps_out->content_len = clen;
+          ps_out->color = pst.color;
+          ps_out->bg_color = pst.bg_color;
+          ps_out->font_size = pst.font_size;
+          ps_out->font_bold = pst.font_bold;
+          ps_out->font_italic = pst.font_italic;
+          memcpy(ps_out->padding, pst.padding, sizeof(ps_out->padding));
+          memcpy(ps_out->margin, pst.margin, sizeof(ps_out->margin));
+          memcpy(ps_out->border_w, pst.border_w, sizeof(ps_out->border_w));
+          ps_out->border_color = pst.border_color[0] ? pst.border_color[0] : pst.color;
+          ps_out->border_radius = pst.border_radius;
+          ps_out->display = pst.display;
+          ps_out->opacity = pst.opacity;
+        }
+      }
+    }
   }
 
   child = nd->first_child;
@@ -680,14 +804,97 @@ static void cs_walk_compute(const struct capy_dom_doc *dom,
   out->scoped_var_count = var_mark;
 }
 
+static void cs_apply_shadow_styles(const struct capy_dom_doc *dom,
+                                   const struct capy_style_sheet *sh,
+                                   struct capy_style_tree *out,
+                                   size_t sr_node, size_t node_idx) {
+  size_t ch = dom->nodes[sr_node].first_child;
+  if (dom->nodes[node_idx].type != CAPY_DOM_ELEMENT) return;
+  while (ch != CAPY_DOM_NONE && ch < dom->node_count) {
+    if (dom->nodes[ch].type == CAPY_DOM_ELEMENT &&
+        strcmp(dom->nodes[ch].name, "style") == 0) {
+      size_t tc = dom->nodes[ch].first_child;
+      while (tc != CAPY_DOM_NONE && tc < dom->node_count) {
+        if (dom->nodes[tc].type == CAPY_DOM_TEXT &&
+            dom->nodes[tc].text_off <= dom->string_len &&
+            dom->nodes[tc].text_len <= dom->string_len - dom->nodes[tc].text_off) {
+          const char *css = dom->strings + dom->nodes[tc].text_off;
+          size_t clen = dom->nodes[tc].text_len, p = 0u;
+          while (p < clen) {
+            size_t ss, se, ds, de;
+            while (p < clen && cs_is_space(css[p])) p++;
+            ss = p;
+            while (p < clen && css[p] != '{') p++;
+            se = p;
+            if (p >= clen) break;
+            ds = ++p;
+            while (p < clen && css[p] != '}') p++;
+            de = p;
+            if (p < clen) p++;
+            {
+              const char *sp = css + ss;
+              size_t sl = se - ss;
+              cs_trim(&sp, &sl);
+              if (sl > 0u && sp[0] != '@' &&
+                  capy_style_match_selector(dom, node_idx, sp, sl)) {
+                cs_apply_inline_tree(sh, out, &out->styles[node_idx],
+                                     css + ds, de - ds,
+                                     sh ? sh->viewport_w : 1024u,
+                                     sh ? sh->viewport_h : 640u);
+              }
+            }
+          }
+        }
+        tc = dom->nodes[tc].next_sibling;
+      }
+    }
+    ch = dom->nodes[ch].next_sibling;
+  }
+}
+
+static void cs_walk_shadow(const struct capy_dom_doc *dom,
+                           const struct capy_style_sheet *sh,
+                           struct capy_style_tree *out,
+                           size_t sr_node, size_t idx, size_t parent_idx) {
+  const struct capy_dom_node *nd = &dom->nodes[idx];
+  const struct capy_style_computed *ps =
+      (parent_idx != CAPY_DOM_NONE) ? &out->styles[parent_idx] : NULL;
+  struct capy_style_computed *st = &out->styles[idx];
+  size_t off = 0u, len = 0u, child;
+  out->cur_parent_color = ps ? ps->color : 0xFF0F172Au; cs_init_ua_defaults(nd, ps, st);
+  if (nd->type == CAPY_DOM_ELEMENT && capy_dom_find_attr(dom, nd, "hidden", &off, &len) && !(len == 11u && memcmp(dom->strings + off, "until-found", 11u) == 0)) st->display = CAPY_DISP_NONE;
+  if (nd->type == CAPY_DOM_ELEMENT && strcmp(nd->name, "slot") == 0)
+    st->display = CAPY_DISP_INLINE;
+  if (nd->type == CAPY_DOM_ELEMENT) {
+    cs_apply_shadow_styles(dom, sh, out, sr_node, idx);
+    if (capy_dom_find_attr(dom, nd, "style", &off, &len)) {
+      cs_apply_inline_tree(sh, out, st, dom->strings + off, len,
+                           sh ? sh->viewport_w : 1024u,
+                           sh ? sh->viewport_h : 640u);
+    }
+  }
+  child = nd->first_child;
+  while (child != CAPY_DOM_NONE && child < dom->node_count) {
+    cs_walk_shadow(dom, sh, out, sr_node, child, idx);
+    child = dom->nodes[child].next_sibling;
+  }
+}
+
 int capy_style_compute(const struct capy_dom_doc *dom,
                        const struct capy_style_sheet *sheet,
                        struct capy_style_tree *out) {
+  size_t si;
   if (!dom || !out) return -1;
   memset(out, 0, sizeof(*out));
   out->node_count = dom->node_count;
   if (dom->node_count > 0u) {
     cs_walk_compute(dom, sheet, out, dom->root, CAPY_DOM_NONE);
+    for (si = 0u; si < dom->shadow_count && si < CAPY_DOM_MAX_SHADOW_ROOTS; ++si) {
+      size_t host = dom->shadows[si].host_node;
+      size_t sr = dom->shadows[si].sr_node;
+      if (host < dom->node_count && sr < dom->node_count)
+        cs_walk_shadow(dom, sheet, out, sr, sr, host);
+    }
   }
   return 0;
 }

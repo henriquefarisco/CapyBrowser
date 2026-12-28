@@ -73,6 +73,19 @@ struct capy_dl_px_node {
   int is_fixed;
   int is_sticky;
   int32_t sticky_top;
+
+  /* P08/P09 additive: CSS transform and filter metadata. */
+  int has_transform;
+  int32_t tx_px;
+  int32_t ty_px;
+  int32_t scale_x_pct; /* 100 = 1.0 */
+  int32_t scale_y_pct; /* 100 = 1.0 */
+  int32_t rotate_deg;
+  int has_filter;
+  uint32_t filter_blur_px;
+  uint16_t filter_brightness_pct; /* 100 = normal */
+  uint16_t filter_opacity_pct;    /* 100 = normal */
+  uint16_t filter_grayscale_pct;  /* 0 = normal */
 };
 
 struct capy_dl_px {
@@ -97,9 +110,17 @@ struct capy_dl_px {
       uint16_t kids[128], start[128];
       int32_t width[128], height[128];
     } flex;
-    size_t rows[128];
+    struct {
+      size_t rows[128];
+      int32_t col_w[32];
+      int32_t col_x[32];
+    } tbl;
     struct {
       int32_t width[CAPY_STYLE_MAX_GRID_COLS], x[CAPY_STYLE_MAX_GRID_COLS];
+      size_t row_bg[CAPY_STYLE_MAX_GRID_COLS];
+      size_t row_start[CAPY_STYLE_MAX_GRID_COLS];
+      int32_t row_h_item[CAPY_STYLE_MAX_GRID_COLS];
+      uint8_t row_align[CAPY_STYLE_MAX_GRID_COLS];
     } grid;
   } scratch[CAPY_DL_PX_MAX_DEPTH];
 };

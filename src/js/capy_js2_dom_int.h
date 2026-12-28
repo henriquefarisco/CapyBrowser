@@ -15,5 +15,10 @@ void capy_j2d_add_listener_ex(struct j2_vm *vm, const char *type, size_t tlen,
                               size_t node, struct j2_val fn, int capture);
 void capy_j2d_add_listener(struct j2_vm *vm, const char *type, size_t tlen,
                            size_t node, struct j2_val fn);
+size_t capy_j2d_origin(const char *url, char *out, size_t cap);
+void capy_j2d_populate_location(struct j2_vm *vm);
+struct j2_val capy_j2d_make_iframe_win(struct j2_vm *vm, size_t iframe_node);
+void capy_j2d_post_message(struct j2_vm *vm, size_t target_iframe_node,
+                           const struct j2_val *args, size_t argc);
 
 #endif /* CAPY_JS2_DOM_INT_H */

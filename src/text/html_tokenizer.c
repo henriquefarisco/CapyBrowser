@@ -1,4 +1,5 @@
 #include "html_tokenizer.h"
+#include "html_entities.h"
 
 #include <string.h>
 
@@ -291,4 +292,368 @@ int capy_html_tokenizer_next(struct capy_html_tokenizer *tk,
     tk->pos = i;
   }
   return 1;
+}
+
+/* ---- Incremental chunked HTML5 tokenizer (P07, Etapa 16B) ---------------- */
+
+static void st_flush_text(struct capy_html_stream_tok *st,
+                          capy_html_stream_emit_fn emit, void *ctx) {
+  struct capy_html_token tok;
+  if (st->text_len == 0u || !emit) {
+    st->text_len = 0u;
+    return;
+  }
+  memset(&tok, 0, sizeof(tok));
+  tok.type = CAPY_HTML_TOKEN_TEXT;
+  tok.text = st->text_out;
+  tok.text_len = st->text_len;
+  emit(ctx, &tok);
+  st->text_len = 0u;
+}
+
+static void st_put_bytes(struct capy_html_stream_tok *st, const char *s,
+                         size_t n, capy_html_stream_emit_fn emit, void *ctx) {
+  while (n > 0u) {
+    size_t avail = CAPY_HTML_STREAM_TEXT_CAP - st->text_len;
+    size_t take;
+    if (avail == 0u) {
+      st_flush_text(st, emit, ctx);
+      avail = CAPY_HTML_STREAM_TEXT_CAP;
+    }
+    take = n < avail ? n : avail;
+    memcpy(st->text_out + st->text_len, s, take);
+    st->text_len += take;
+    s += take;
+    n -= take;
+  }
+}
+
+static int st_utf8_valid_seq(const uint8_t *b, size_t n) {
+  uint32_t cp = 0u;
+  if (n == 2u) {
+    if (b[0] < 0xC2u || b[0] > 0xDFu) return 0;
+    if ((b[1] & 0xC0u) != 0x80u) return 0;
+    cp = ((uint32_t)(b[0] & 0x1Fu) << 6) | (uint32_t)(b[1] & 0x3Fu);
+    return cp >= 0x80u;
+  }
+  if (n == 3u) {
+    if (b[0] < 0xE0u || b[0] > 0xEFu) return 0;
+    if ((b[1] & 0xC0u) != 0x80u || (b[2] & 0xC0u) != 0x80u) return 0;
+    cp = ((uint32_t)(b[0] & 0x0Fu) << 12) | ((uint32_t)(b[1] & 0x3Fu) << 6) |
+         (uint32_t)(b[2] & 0x3Fu);
+    return cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu);
+  }
+  if (n == 4u) {
+    if (b[0] < 0xF0u || b[0] > 0xF4u) return 0;
+    if ((b[1] & 0xC0u) != 0x80u || (b[2] & 0xC0u) != 0x80u ||
+        (b[3] & 0xC0u) != 0x80u)
+      return 0;
+    cp = ((uint32_t)(b[0] & 0x07u) << 18) | ((uint32_t)(b[1] & 0x3Fu) << 12) |
+         ((uint32_t)(b[2] & 0x3Fu) << 6) | (uint32_t)(b[3] & 0x3Fu);
+    return cp >= 0x10000u && cp <= 0x10FFFFu;
+  }
+  return 0;
+}
+
+static void st_put_utf8_byte(struct capy_html_stream_tok *st, uint8_t b,
+                             capy_html_stream_emit_fn emit, void *ctx) {
+  static const char k_fffd[3] = {'\xEF', '\xBF', '\xBD'};
+  if (st->utf8_need > 0u) {
+    if ((b & 0xC0u) == 0x80u) {
+      st->utf8_pend[st->utf8_len++] = b;
+      if (st->utf8_len == st->utf8_need) {
+        if (st_utf8_valid_seq(st->utf8_pend, st->utf8_len)) {
+          st_put_bytes(st, (const char *)st->utf8_pend, st->utf8_len, emit, ctx);
+        } else {
+          st_put_bytes(st, k_fffd, 3u, emit, ctx);
+        }
+        st->utf8_len = 0u;
+        st->utf8_need = 0u;
+      }
+      return;
+    }
+    /* Broken sequence before expected continuation: emit U+FFFD and reprocess b. */
+    st_put_bytes(st, k_fffd, 3u, emit, ctx);
+    st->utf8_len = 0u;
+    st->utf8_need = 0u;
+  }
+  if (b < 0x80u) {
+    char c = (char)b;
+    st_put_bytes(st, &c, 1u, emit, ctx);
+  } else if (b >= 0xC2u && b <= 0xDFu) {
+    st->utf8_pend[0] = b;
+    st->utf8_len = 1u;
+    st->utf8_need = 2u;
+  } else if (b >= 0xE0u && b <= 0xEFu) {
+    st->utf8_pend[0] = b;
+    st->utf8_len = 1u;
+    st->utf8_need = 3u;
+  } else if (b >= 0xF0u && b <= 0xF4u) {
+    st->utf8_pend[0] = b;
+    st->utf8_len = 1u;
+    st->utf8_need = 4u;
+  } else {
+    st_put_bytes(st, k_fffd, 3u, emit, ctx);
+  }
+}
+
+static void st_flush_utf8_eof(struct capy_html_stream_tok *st,
+                              capy_html_stream_emit_fn emit, void *ctx) {
+  static const char k_fffd[3] = {'\xEF', '\xBF', '\xBD'};
+  if (st->utf8_need > 0u) {
+    st_put_bytes(st, k_fffd, 3u, emit, ctx);
+    st->utf8_len = 0u;
+    st->utf8_need = 0u;
+  }
+}
+
+static void st_flush_entity_literal(struct capy_html_stream_tok *st,
+                                    capy_html_stream_emit_fn emit, void *ctx) {
+  size_t i;
+  for (i = 0u; i < st->ent_len; ++i)
+    st_put_utf8_byte(st, (uint8_t)st->ent_pend[i], emit, ctx);
+  st->ent_len = 0u;
+}
+
+static int st_is_ent_char(unsigned char c, size_t pos) {
+  if (pos == 1u && c == '#') return 1;
+  return tk_is_alpha(c) || tk_is_digit(c);
+}
+
+static void st_emit_buffered_tag(struct capy_html_stream_tok *st,
+                                 capy_html_stream_emit_fn emit, void *ctx) {
+  struct capy_html_tokenizer tk;
+  struct capy_html_token tok;
+  capy_html_tokenizer_init(&tk, st->tag_pend, st->tag_len);
+  while (capy_html_tokenizer_next(&tk, &tok)) {
+    if (emit) emit(ctx, &tok);
+    if (tok.type == CAPY_HTML_TOKEN_START && tk.in_raw) {
+      strcpy(st->raw_end, tk.raw_end);
+      st->in_raw = 1;
+      st->state = 3;
+    }
+  }
+  st->tag_len = 0u;
+  st->tag_quote = 0;
+  st->tag_overflow = 0;
+}
+
+static int st_raw_close_match(const struct capy_html_stream_tok *st,
+                              const char *buf, size_t len, size_t pos,
+                              size_t *end_pos) {
+  size_t rl = strlen(st->raw_end);
+  size_t i;
+  if (pos + 2u + rl + 1u > len) return 0;
+  if (buf[pos] != '<' || buf[pos + 1u] != '/') return 0;
+  for (i = 0u; i < rl; ++i) {
+    if (tk_lower((unsigned char)buf[pos + 2u + i]) != st->raw_end[i]) return 0;
+  }
+  i = pos + 2u + rl;
+  if (buf[i] != '>' && buf[i] != '/' && !tk_is_space((unsigned char)buf[i]))
+    return 0;
+  while (i < len && buf[i] != '>') i++;
+  if (i >= len) return 0;
+  *end_pos = i + 1u;
+  return 1;
+}
+
+static int st_raw_close_prefix(const struct capy_html_stream_tok *st,
+                               const char *buf, size_t len, size_t pos) {
+  size_t rl = strlen(st->raw_end), i;
+  if (pos >= len || buf[pos] != '<') return 0;
+  if (pos + 1u == len) return 1;
+  if (buf[pos + 1u] != '/') return 0;
+  for (i = 0u; i < rl; ++i) {
+    if (pos + 2u + i >= len) return 1;
+    if (tk_lower((unsigned char)buf[pos + 2u + i]) != st->raw_end[i]) return 0;
+  }
+  if (pos + 2u + rl >= len) return 1;
+  {
+    unsigned char d = (unsigned char)buf[pos + 2u + rl];
+    return (d == '>' || d == '/' || tk_is_space(d));
+  }
+}
+
+static void st_raw_scan(struct capy_html_stream_tok *st, int eof,
+                        capy_html_stream_emit_fn emit, void *ctx) {
+  size_t rl = strlen(st->raw_end);
+  size_t keep = rl + 8u;
+  size_t i = 0u;
+  while (i < st->tag_len) {
+    if (st->tag_pend[i] == '<') {
+      size_t end_pos = 0u;
+      if (st_raw_close_match(st, st->tag_pend, st->tag_len, i, &end_pos)) {
+        if (i > 0u) st_put_bytes(st, st->tag_pend, i, emit, ctx);
+        st_flush_text(st, emit, ctx);
+        {
+          struct capy_html_tokenizer tk;
+          struct capy_html_token tok;
+          capy_html_tokenizer_init(&tk, st->tag_pend + i, end_pos - i);
+          if (capy_html_tokenizer_next(&tk, &tok) && emit) emit(ctx, &tok);
+        }
+        st->in_raw = 0;
+        st->raw_end[0] = '\0';
+        st->state = 0;
+        if (end_pos < st->tag_len) {
+          size_t rem = st->tag_len - end_pos;
+          char rest[CAPY_HTML_STREAM_TAG_CAP];
+          memcpy(rest, st->tag_pend + end_pos, rem);
+          st->tag_len = 0u;
+          (void)capy_html_stream_tok_feed(st, rest, rem, emit, ctx);
+        } else {
+          st->tag_len = 0u;
+        }
+        return;
+      }
+      if (!eof && st_raw_close_prefix(st, st->tag_pend, st->tag_len, i))
+        break; /* Wait for more bytes in case </raw_end> completes. */
+    }
+    i++;
+  }
+  if (eof) {
+    if (st->tag_len > 0u) st_put_bytes(st, st->tag_pend, st->tag_len, emit, ctx);
+    st->tag_len = 0u;
+    return;
+  }
+  if (i > 0u) {
+    st_put_bytes(st, st->tag_pend, i, emit, ctx);
+    memmove(st->tag_pend, st->tag_pend + i, st->tag_len - i);
+    st->tag_len -= i;
+  } else if (st->tag_len > keep) {
+    /* Non-closing '<' tail exceeded raw close tag window: flush safe prefix. */
+    size_t emit_n = st->tag_len - keep;
+    st_put_bytes(st, st->tag_pend, emit_n, emit, ctx);
+    memmove(st->tag_pend, st->tag_pend + emit_n, keep);
+    st->tag_len = keep;
+  }
+}
+
+int capy_html_stream_tok_init(struct capy_html_stream_tok *st) {
+  if (!st) return -1;
+  memset(st, 0, sizeof(*st));
+  return 0;
+}
+
+int capy_html_stream_tok_feed(struct capy_html_stream_tok *st,
+                              const char *chunk, size_t len,
+                              capy_html_stream_emit_fn emit, void *ctx) {
+  size_t i = 0u;
+  if (!st || (!chunk && len > 0u)) return -1;
+  while (i < len) {
+    unsigned char ch = (unsigned char)chunk[i++];
+    if (st->state == 3) {
+      if (st->tag_len >= CAPY_HTML_STREAM_TAG_CAP - 1u)
+        st_raw_scan(st, 0, emit, ctx);
+      if (st->state == 3) {
+        st->tag_pend[st->tag_len++] = (char)ch;
+        if (ch == '>' || st->tag_len >= CAPY_HTML_STREAM_TAG_CAP - 1u)
+          st_raw_scan(st, 0, emit, ctx);
+      } else {
+        i--; /* Reprocess current byte in normal text/tag state. */
+      }
+      continue;
+    }
+    if (st->state == 1) {
+      if (st->tag_len < CAPY_HTML_STREAM_TAG_CAP - 1u) {
+        st->tag_pend[st->tag_len++] = (char)ch;
+      } else {
+        st->tag_overflow = 1;
+      }
+      if (st->tag_len >= 4u && st->tag_pend[1] == '!' &&
+          st->tag_pend[2] == '-' && st->tag_pend[3] == '-') {
+        if (st->tag_len >= 7u && st->tag_pend[st->tag_len - 3u] == '-' &&
+            st->tag_pend[st->tag_len - 2u] == '-' &&
+            st->tag_pend[st->tag_len - 1u] == '>') {
+          st->state = 0;
+          st_emit_buffered_tag(st, emit, ctx);
+        }
+        continue;
+      }
+      if (st->tag_quote) {
+        if ((int)ch == st->tag_quote) st->tag_quote = 0;
+        continue;
+      }
+      if (ch == '"' || ch == '\'') {
+        st->tag_quote = (int)ch;
+        continue;
+      }
+      if (ch == '>') {
+        st->state = 0;
+        st_emit_buffered_tag(st, emit, ctx);
+      }
+      continue;
+    }
+    if (st->state == 2) {
+      if (ch == ';') {
+        uint32_t cp = 0u;
+        size_t consumed;
+        if (st->ent_len < CAPY_HTML_STREAM_ENT_CAP - 1u)
+          st->ent_pend[st->ent_len++] = ';';
+        consumed = capy_html_charref_at(st->ent_pend, st->ent_len, &cp);
+        if (consumed == st->ent_len && cp != 0u && cp != CAPY_CP_INVALID) {
+          char u8[4];
+          size_t un = capy_utf8_encode(cp, u8);
+          if (un > 0u) st_put_bytes(st, u8, un, emit, ctx);
+          else st_flush_entity_literal(st, emit, ctx);
+        } else {
+          st_flush_entity_literal(st, emit, ctx);
+        }
+        st->ent_len = 0u;
+        st->state = 0;
+        continue;
+      }
+      if (st->ent_len < CAPY_HTML_STREAM_ENT_CAP - 2u &&
+          (st_is_ent_char(ch, st->ent_len) ||
+           (st->ent_len == 2u && st->ent_pend[1] == '#' &&
+            (ch == 'x' || ch == 'X')))) {
+        st->ent_pend[st->ent_len++] = (char)ch;
+        continue;
+      }
+      /* Malformed/unterminated entity: emit raw bytes and reprocess ch. */
+      st_flush_entity_literal(st, emit, ctx);
+      st->state = 0;
+      i--;
+      continue;
+    }
+    /* state == 0 (TEXT) */
+    if (ch == '<' && st->utf8_need == 0u) {
+      st_flush_text(st, emit, ctx);
+      st->tag_pend[0] = '<';
+      st->tag_len = 1u;
+      st->tag_quote = 0;
+      st->tag_overflow = 0;
+      st->state = 1;
+      continue;
+    }
+    if (ch == '&' && st->utf8_need == 0u) {
+      st->ent_pend[0] = '&';
+      st->ent_len = 1u;
+      st->state = 2;
+      continue;
+    }
+    st_put_utf8_byte(st, ch, emit, ctx);
+  }
+  if (st->state == 0 && st->text_len > 0u)
+    st_flush_text(st, emit, ctx);
+  return 0;
+}
+
+int capy_html_stream_tok_finish(struct capy_html_stream_tok *st,
+                                capy_html_stream_emit_fn emit, void *ctx) {
+  if (!st) return -1;
+  if (st->state == 2) {
+    st_flush_entity_literal(st, emit, ctx);
+    st->state = 0;
+  } else if (st->state == 1) {
+    st_emit_buffered_tag(st, emit, ctx);
+    st->state = 0;
+  } else if (st->state == 3) {
+    st_raw_scan(st, 1, emit, ctx);
+    st->state = 0;
+    st->in_raw = 0;
+  }
+  st_flush_utf8_eof(st, emit, ctx);
+  st_flush_text(st, emit, ctx);
+  st->saw_eof = 1;
+  return 0;
 }

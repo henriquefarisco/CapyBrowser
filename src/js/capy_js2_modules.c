@@ -57,11 +57,34 @@ int capy_mod_resolve_url(const char *base_url, const char *spec,
     cm_copy(out_url, out_cap, spec);
     return 0;
   }
+  if (spec[0] == '/' && spec[1] == '/') {
+    const char *bs = base_url ? cm_find_scheme(base_url) : NULL;
+    size_t pr = bs ? (size_t)(bs - base_url + 1) : 6u;
+    const char *pfx = bs ? base_url : "https:";
+    slen = strlen(spec);
+    if (pr + slen >= out_cap) return -1;
+    memcpy(out_url, pfx, pr);
+    memcpy(out_url + pr, spec, slen + 1u);
+    return 0;
+  }
   if (!base_url || !base_url[0]) return -1;
   blen = strlen(base_url);
   if (blen >= sizeof(tmp)) return -1;
+  if (spec[0] == '/') {
+    const char *bs = cm_find_scheme(base_url);
+    const char *hs = bs ? strchr(bs + 3, '/') : strchr(base_url, '/');
+    size_t olen = hs ? (size_t)(hs - base_url) : blen;
+    for (size_t i = 0u; i < olen; ++i)
+      if (base_url[i] == '?' || base_url[i] == '#') { olen = i; break; }
+    slen = strlen(spec);
+    if (olen + slen >= out_cap) return -1;
+    memcpy(out_url, base_url, olen);
+    memcpy(out_url + olen, spec, slen + 1u);
+    return 0;
+  }
   slash = blen;
   for (size_t i = 0u; i < blen; ++i) {
+    if (base_url[i] == '?' || base_url[i] == '#') break;
     if (base_url[i] == '/') slash = i + 1u;
   }
   if (slash > sizeof(tmp) - 1u) return -1;

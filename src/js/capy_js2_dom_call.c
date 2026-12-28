@@ -19,6 +19,11 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
     j2_console_append(vm, "\n", 1u);
     return j2_v_undef();
   }
+  if (o->is_iframe_win) {
+    if (j2_mem_eq_ci(m, mlen, "postmessage"))
+      capy_j2d_post_message(vm, o->dom_node, args, argc);
+    return j2_v_undef();
+  }
   if (o->is_custom_elements) {
     int handled = 0;
     struct j2_val res = j2_ce_shadow_call(vm, o, m, mlen, args, argc, &handled);
@@ -82,6 +87,9 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
     if (cv->dirty) vm->canvas_dirty = 1;
     return j2_v_undef();
   }
+  if (o->is_worker) {
+    return j2_worker_call_method(vm, o, m, mlen, args, argc);
+  }
   if (o->is_classlist && o->dom_node != CAPY_DOM_NONE && vm->doc && argc) {
     struct j2_str *cls = j2_to_str(vm, args[0]);
     size_t off = 0u, len = 0u;
@@ -92,31 +100,50 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
       memcpy(cur, vm->doc->strings + off, clen);
     }
     cur[clen] = '\0';
-    if (j2_mem_eq_ci(m, mlen, "contains"))
-      return j2_v_bool(j2_find_sub(cur, clen, cls->data, cls->len) != NULL);
-    if (j2_mem_eq_ci(m, mlen, "add") && !j2_find_sub(cur, clen, cls->data, cls->len)) {
-      if (clen > 0u) cur[clen++] = ' ';
-      memcpy(cur + clen, cls->data, cls->len);
-      clen += cls->len; cur[clen] = '\0';
-      (void)capy_dom_set_attr(vm->doc, o->dom_node, "class", 5u, cur, clen);
-      vm->dom_dirty = 1;
-    } else if (j2_mem_eq_ci(m, mlen, "remove") || j2_mem_eq_ci(m, mlen, "toggle")) {
-      const char *hit = j2_find_sub(cur, clen, cls->data, cls->len);
-      if (hit) {
-        size_t pos = (size_t)(hit - cur), end = pos + cls->len;
-        if (end < clen && cur[end] == ' ') end++;
-        else if (pos > 0u && cur[pos - 1u] == ' ') pos--;
-        memmove(cur + pos, cur + end, clen - end + 1u);
-        (void)capy_dom_set_attr(vm->doc, o->dom_node, "class", 5u, cur, j2_cstr_len(cur));
-        vm->dom_dirty = 1;
-        if (j2_mem_eq_ci(m, mlen, "toggle")) return j2_v_bool(0);
-      } else if (j2_mem_eq_ci(m, mlen, "toggle")) {
+    {
+      /* Token-exact search so "card" never falsely matches "card-big". */
+      size_t p = 0u, ws = 0u;
+      const char *tok_hit = NULL;
+      for (;;) {
+        int sp = (p >= clen) || cur[p] == ' ' || cur[p] == '\t' || cur[p] == '\n';
+        if (sp) {
+          if (p > ws && (p - ws) == cls->len &&
+              memcmp(cur + ws, cls->data, cls->len) == 0) {
+            tok_hit = cur + ws;
+            break;
+          }
+          ws = p + 1u;
+        }
+        if (p >= clen) break;
+        p++;
+      }
+      if (j2_mem_eq_ci(m, mlen, "contains"))
+        return j2_v_bool(tok_hit != NULL);
+      if (j2_mem_eq_ci(m, mlen, "add") && !tok_hit &&
+          clen + cls->len + 2u < sizeof(cur)) {
         if (clen > 0u) cur[clen++] = ' ';
         memcpy(cur + clen, cls->data, cls->len);
         clen += cls->len; cur[clen] = '\0';
         (void)capy_dom_set_attr(vm->doc, o->dom_node, "class", 5u, cur, clen);
-        vm->dom_dirty = 1;
-        return j2_v_bool(1);
+        vm->dom_dirty = 1; vm->style_dirty = 1;
+      } else if (j2_mem_eq_ci(m, mlen, "remove") || j2_mem_eq_ci(m, mlen, "toggle")) {
+        if (tok_hit) {
+          size_t pos = (size_t)(tok_hit - cur), end = pos + cls->len;
+          if (end < clen && cur[end] == ' ') end++;
+          else if (pos > 0u && cur[pos - 1u] == ' ') pos--;
+          memmove(cur + pos, cur + end, clen - end + 1u);
+          (void)capy_dom_set_attr(vm->doc, o->dom_node, "class", 5u, cur, j2_cstr_len(cur));
+          vm->dom_dirty = 1; vm->style_dirty = 1;
+          if (j2_mem_eq_ci(m, mlen, "toggle")) return j2_v_bool(0);
+        } else if (j2_mem_eq_ci(m, mlen, "toggle") &&
+                   clen + cls->len + 2u < sizeof(cur)) {
+          if (clen > 0u) cur[clen++] = ' ';
+          memcpy(cur + clen, cls->data, cls->len);
+          clen += cls->len; cur[clen] = '\0';
+          (void)capy_dom_set_attr(vm->doc, o->dom_node, "class", 5u, cur, clen);
+          vm->dom_dirty = 1; vm->style_dirty = 1;
+          return j2_v_bool(1);
+        }
       }
     }
     return j2_v_undef();
@@ -160,14 +187,20 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
     }
     if (j2_mem_eq_ci(m, mlen, "createrange")) {
       struct j2_obj *rg = j2_obj_new(vm, NULL);
-      rg->is_range = 1u;
+      j2_range_init_obj(vm, rg);
       return j2_v_obj(rg);
     }
     if (j2_mem_eq_ci(m, mlen, "execcommand") && argc) {
       struct j2_str *cmd = j2_to_str(vm, args[0]);
       if (j2_mem_eq_ci(cmd->data, cmd->len, "inserttext") && argc >= 3u) {
         struct j2_str *ins = j2_to_str(vm, args[2]);
-        return j2_v_bool(j2_edit_text(vm, ins->data, ins->len, 0));
+        return j2_v_bool(j2_edit_text_ex(vm, ins->data, ins->len, 0, "insertText", 1));
+      } else if (j2_mem_eq_ci(cmd->data, cmd->len, "delete")) {
+        return j2_v_bool(j2_edit_text_ex(vm, NULL, 0u, 1, "deleteContentBackward", 1));
+      } else if (j2_mem_eq_ci(cmd->data, cmd->len, "undo")) {
+        return j2_v_bool(j2_edit_undo(vm));
+      } else if (j2_mem_eq_ci(cmd->data, cmd->len, "redo")) {
+        return j2_v_bool(j2_edit_redo(vm));
       } else if (j2_mem_eq_ci(cmd->data, cmd->len, "copy")) {
         capy_j2d_copy(vm->clipboard, sizeof(vm->clipboard), vm->selection_text, j2_cstr_len(vm->selection_text));
       } else if (j2_mem_eq_ci(cmd->data, cmd->len, "bold") ||
@@ -189,6 +222,10 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
       struct j2_str *tp = j2_to_str(vm, args[0]);
       int cap = (argc >= 3u) ? j2_to_bool(args[2]) : 0;
       capy_j2d_add_listener_ex(vm, tp->data, tp->len, CAPY_DOM_NONE, args[1], cap);
+      return j2_v_undef();
+    }
+    if (j2_mem_eq_ci(m, mlen, "postmessage") && o == vm->window_obj) {
+      capy_j2d_post_message(vm, CAPY_DOM_NONE, args, argc);
       return j2_v_undef();
     }
   }
@@ -223,7 +260,7 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
       struct j2_str *n = j2_to_str(vm, args[0]);
       struct j2_str *v = j2_to_str(vm, args[1]);
       (void)capy_dom_set_attr(vm->doc, o->dom_node, n->data, n->len, v->data, v->len);
-      vm->dom_dirty = 1;
+      vm->dom_dirty = 1; vm->style_dirty = 1;
       if (j2_mem_eq_ci(n->data, n->len, "src") || j2_mem_eq_ci(n->data, n->len, "poster"))
         capy_j2d_check_media_script(vm, o->dom_node);
       j2_notify_mutation(vm, o->dom_node);
@@ -243,7 +280,7 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
         if (a->name_len == n->len &&
             j2_mem_eq_ci(vm->doc->strings + a->name_off, a->name_len, n->data)) {
           a->name_len = 0u; a->value_len = 0u; a->has_value = 0;
-          vm->dom_dirty = 1; j2_notify_mutation(vm, o->dom_node);
+          vm->dom_dirty = 1; vm->style_dirty = 1; j2_notify_mutation(vm, o->dom_node);
           break;
         }
       }
@@ -338,15 +375,18 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
       if (ch->dom_node != CAPY_DOM_NONE) {
         (void)capy_dom_attach_child(vm->doc, o->dom_node, ch->dom_node);
         capy_j2d_check_media_script(vm, ch->dom_node);
-        vm->dom_dirty = 1;
+        vm->dom_dirty = 1; vm->style_dirty = 1;
         j2_notify_mutation(vm, o->dom_node);
       }
       return args[0];
     }
-    if (j2_mem_eq_ci(m, mlen, "insertadjacenthtml") && argc >= 2u) {
-      struct j2_str *html = j2_to_str(vm, args[1]);
-      capy_j2d_set_inner_html(vm, o->dom_node, html->data, html->len, 0);
-      return j2_v_undef();
+    if (j2_mem_eq_ci(m, mlen, "insertadjacenthtml") ||
+        j2_mem_eq_ci(m, mlen, "append") || j2_mem_eq_ci(m, mlen, "prepend") ||
+        j2_mem_eq_ci(m, mlen, "before") || j2_mem_eq_ci(m, mlen, "after") ||
+        j2_mem_eq_ci(m, mlen, "replacewith")) {
+      int h = 0;
+      struct j2_val rv = j2_dom_call_child_es(vm, o, m, mlen, args, argc, &h);
+      if (h) return rv;
     }
     if (j2_mem_eq_ci(m, mlen, "replacechildren")) {
       vm->doc->nodes[o->dom_node].first_child = CAPY_DOM_NONE;
@@ -384,11 +424,17 @@ struct j2_val j2_dom_call_method(struct j2_vm *vm, struct j2_obj *o,
     }
     if (j2_mem_eq_ci(m, mlen, "canplaytype") && argc) {
       struct j2_str *mt = j2_to_str(vm, args[0]);
-      int ok = (j2_find_sub(mt->data, mt->len, "mp4", 3u) != NULL ||
-                j2_find_sub(mt->data, mt->len, "webm", 4u) != NULL ||
-                j2_find_sub(mt->data, mt->len, "wav", 3u) != NULL ||
-                j2_find_sub(mt->data, mt->len, "aac", 3u) != NULL);
-      return j2_v_str(j2_str_c(vm, ok ? "probably" : ""));
+      if (vm->hooks.media_can_play) {
+        const char *res = vm->hooks.media_can_play(vm->hooks.user_ctx, mt->data);
+        return j2_v_str(j2_str_c(vm, res ? res : ""));
+      }
+      {
+        int ok = (j2_find_sub(mt->data, mt->len, "mp4", 3u) != NULL ||
+                  j2_find_sub(mt->data, mt->len, "webm", 4u) != NULL ||
+                  j2_find_sub(mt->data, mt->len, "wav", 3u) != NULL ||
+                  j2_find_sub(mt->data, mt->len, "aac", 3u) != NULL);
+        return j2_v_str(j2_str_c(vm, ok ? "probably" : ""));
+      }
     }
     if (j2_mem_eq_ci(m, mlen, "focus")) { j2_edit_focus(vm, o->dom_node); return j2_v_undef(); }
     if (j2_mem_eq_ci(m, mlen, "blur")) {
@@ -487,8 +533,12 @@ struct j2_val j2_dom_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
     struct j2_val pv;
     pv.kind = J2_PROMISE;
     pv.u.ptr = &p->hdr;
-    if (!argc || !vm->hooks.fetch) {
+    if (!argc || (!vm->hooks.fetch && !vm->hooks.fetch_ex)) {
       j2_promise_reject(vm, p, j2_v_str(j2_str_c(vm, "fetch unavailable")));
+      return pv;
+    }
+    if (vm->in_fetch_poll) {
+      j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Aborted", "AbortError"));
       return pv;
     }
     {
@@ -496,40 +546,72 @@ struct j2_val j2_dom_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
       const char *method = "GET", *ct = NULL, *rbody = NULL;
       size_t rblen = 0u, blen = 0u;
       char *body = NULL;
-      int status = 0;
+      char req_hdrs[1024];
+      int status = 0, aborted = 0, ok = 0;
+      const char *resp_hdrs = NULL;
+      struct j2_val sig_v = j2_v_undef();
+      req_hdrs[0] = '\0';
       if (argc >= 2u && args[1].kind == J2_OBJ) {
         struct j2_obj *init = (struct j2_obj *)args[1].u.ptr;
         struct j2_val mv = j2_obj_get(vm, init, "method", 6u);
         struct j2_val bv = j2_obj_get(vm, init, "body", 4u);
         struct j2_val hv = j2_obj_get(vm, init, "headers", 7u);
+        sig_v = j2_obj_get(vm, init, "signal", 6u);
+        if (j2_signal_is_aborted(sig_v)) {
+          j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Aborted", "AbortError"));
+          return pv;
+        }
         if (mv.kind == J2_STR) method = ((struct j2_str *)mv.u.ptr)->data;
         if (bv.kind == J2_STR) {
           rbody = ((struct j2_str *)bv.u.ptr)->data;
           rblen = ((struct j2_str *)bv.u.ptr)->len;
         }
         if (hv.kind == J2_OBJ) {
-          struct j2_obj *ho = (struct j2_obj *)hv.u.ptr;
-          size_t hi;
-          for (hi = 0u; hi < ho->cap; ++hi) {
-            if (ho->props[hi].used && ho->props[hi].key &&
-                j2_mem_eq_ci(ho->props[hi].key->data, ho->props[hi].key->len, "content-type") &&
-                ho->props[hi].val.kind == J2_STR) {
-              ct = ((struct j2_str *)ho->props[hi].val.u.ptr)->data;
-              break;
-            }
-          }
+          j2_headers_serialize(vm, (struct j2_obj *)hv.u.ptr, req_hdrs,
+                               sizeof(req_hdrs), &ct);
         }
       }
-      if (vm->hooks.fetch(vm->hooks.user_ctx, method, url->data, ct, rbody, rblen,
-                          &body, &blen, &status) == 0 && status > 0) {
+      if (vm->hooks.fetch_ex) {
+        struct j2_fetch_req req;
+        struct j2_fetch_resp resp;
+        memset(&req, 0, sizeof(req));
+        memset(&resp, 0, sizeof(resp));
+        req.method = method;
+        req.url = url->data;
+        req.content_type = ct;
+        req.headers_raw = req_hdrs[0] ? req_hdrs : NULL;
+        req.body = rbody;
+        req.body_len = rblen;
+        if (sig_v.kind == J2_OBJ) {
+          req.is_aborted = j2_signal_aborted_cb;
+          req.sig_ctx = sig_v.u.ptr;
+        }
+        ok = (vm->hooks.fetch_ex(vm->hooks.user_ctx, &req, &resp) == 0);
+        status = resp.status;
+        body = resp.body;
+        blen = resp.body_len;
+        resp_hdrs = resp.headers_raw;
+        aborted = resp.aborted || j2_signal_is_aborted(sig_v);
+      } else {
+        ok = (vm->hooks.fetch(vm->hooks.user_ctx, method, url->data, ct, rbody, rblen,
+                              &body, &blen, &status) == 0);
+        aborted = j2_signal_is_aborted(sig_v);
+      }
+      if (aborted) {
+        j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Aborted", "AbortError"));
+        return pv;
+      }
+      if (ok && status > 0) {
         struct j2_obj *resp = j2_obj_new(vm, NULL);
         struct j2_obj *rhdr = j2_obj_new(vm, NULL);
         struct j2_str *bs = j2_str_new(vm, body ? body : "", blen);
         rhdr->is_headers = 1u;
+        if (resp_hdrs) j2_headers_parse_raw(vm, rhdr, resp_hdrs);
         j2_obj_set_c(vm, resp, "ok", j2_v_bool(status >= 200 && status < 300));
         j2_obj_set_c(vm, resp, "status", j2_v_num((double)status));
         j2_obj_set_c(vm, resp, "url", j2_v_str(url));
         j2_obj_set_c(vm, resp, "headers", j2_v_obj(rhdr));
+        if (sig_v.kind == J2_OBJ) j2_obj_set_c(vm, resp, "_signal", sig_v);
         j2_obj_set_c(vm, resp, "_body", j2_v_str(bs));
         j2_obj_set_c(vm, resp, "text", j2_v_nat(J2N_RESP_TEXT, 0u, (size_t)resp));
         j2_obj_set_c(vm, resp, "json", j2_v_nat(J2N_RESP_JSON, 0u, (size_t)resp));
@@ -544,33 +626,55 @@ struct j2_val j2_dom_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
   case J2N_RESP_ARRAYBUF: {
     struct j2_obj *resp = (struct j2_obj *)node;
     struct j2_promise *p = j2_promise_new(vm);
-    struct j2_val bv = j2_obj_get(vm, resp, "_body", 5u);
-    struct j2_str *bs = j2_to_str(vm, bv);
-    struct j2_obj *ab = j2_obj_new(vm, NULL);
-    struct j2_val pv;
-    ab->is_arraybuf = 1u;
-    ab->backing = j2_typed_new(vm, 1, bs->len);
-    if (ab->backing && ab->backing->bytes && bs->len > 0u)
-      memcpy(ab->backing->bytes, bs->data, bs->len);
-    j2_obj_set_c(vm, ab, "byteLength", j2_v_num((double)bs->len));
-    j2_promise_resolve(vm, p, j2_v_obj(ab));
-    memset(&pv, 0, sizeof(pv)); pv.kind = J2_PROMISE; pv.u.ptr = &p->hdr; return pv;
+    struct j2_val sv = j2_obj_get(vm, resp, "_signal", 7u);
+    struct j2_val bv, pv;
+    memset(&pv, 0, sizeof(pv)); pv.kind = J2_PROMISE; pv.u.ptr = &p->hdr;
+    if (j2_signal_is_aborted(sv)) {
+      j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Aborted", "AbortError"));
+      return pv;
+    }
+    bv = j2_obj_get(vm, resp, "_body", 5u);
+    {
+      struct j2_str *bs = j2_to_str(vm, bv);
+      struct j2_obj *ab = j2_obj_new(vm, NULL);
+      ab->is_arraybuf = 1u;
+      ab->backing = j2_typed_new(vm, 1, bs->len);
+      if (ab->backing && ab->backing->bytes && bs->len > 0u)
+        memcpy(ab->backing->bytes, bs->data, bs->len);
+      j2_obj_set_c(vm, ab, "byteLength", j2_v_num((double)bs->len));
+      j2_promise_resolve(vm, p, j2_v_obj(ab));
+    }
+    return pv;
   }
   case J2N_RESP_TEXT: {
     struct j2_obj *resp = (struct j2_obj *)node;
     struct j2_promise *p = j2_promise_new(vm);
+    struct j2_val sv = j2_obj_get(vm, resp, "_signal", 7u);
     struct j2_val pv;
+    memset(&pv, 0, sizeof(pv)); pv.kind = J2_PROMISE; pv.u.ptr = &p->hdr;
+    if (j2_signal_is_aborted(sv)) {
+      j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Aborted", "AbortError"));
+      return pv;
+    }
     j2_promise_resolve(vm, p, j2_obj_get(vm, resp, "_body", 5u));
-    pv.kind = J2_PROMISE; pv.u.ptr = &p->hdr; return pv;
+    return pv;
   }
   case J2N_RESP_JSON: {
     struct j2_obj *resp = (struct j2_obj *)node;
     struct j2_promise *p = j2_promise_new(vm);
-    struct j2_val bv = j2_obj_get(vm, resp, "_body", 5u);
-    struct j2_str *bs = j2_to_str(vm, bv);
-    struct j2_val pv;
-    j2_promise_resolve(vm, p, j2_json_parse(vm, bs->data, bs->len));
-    pv.kind = J2_PROMISE; pv.u.ptr = &p->hdr; return pv;
+    struct j2_val sv = j2_obj_get(vm, resp, "_signal", 7u);
+    struct j2_val bv, pv;
+    memset(&pv, 0, sizeof(pv)); pv.kind = J2_PROMISE; pv.u.ptr = &p->hdr;
+    if (j2_signal_is_aborted(sv)) {
+      j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Aborted", "AbortError"));
+      return pv;
+    }
+    bv = j2_obj_get(vm, resp, "_body", 5u);
+    {
+      struct j2_str *bs = j2_to_str(vm, bv);
+      j2_promise_resolve(vm, p, j2_json_parse(vm, bs->data, bs->len));
+    }
+    return pv;
   }
   case J2N_SET_TIMEOUT:
   case J2N_SET_INTERVAL: {
@@ -641,6 +745,141 @@ struct j2_val j2_dom_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
   case J2N_PROMISE_REJECT_CB:
     j2_promise_reject(vm, (struct j2_promise *)node, argc ? args[0] : j2_v_undef());
     return j2_v_undef();
+  case J2N_POST_MESSAGE:
+    capy_j2d_post_message(vm, node, args, argc);
+    return j2_v_undef();
   default: return j2_webapi_call_nat(vm, id, aux, node, args, argc);
   }
+}
+
+struct j2_val j2_crypto_digest(struct j2_vm *vm, const struct j2_val *args,
+                               size_t argc) {
+  struct j2_promise *p = j2_promise_new(vm);
+  struct j2_val pv;
+  const char *alg = NULL;
+  size_t alen = 0u, slen = 0u;
+  const uint8_t *src = NULL;
+  uint8_t dig[32];
+  struct j2_obj *ab;
+  memset(&pv, 0, sizeof(pv));
+  pv.kind = J2_PROMISE;
+  pv.u.ptr = &p->hdr;
+  if (argc >= 1u && args[0].kind == J2_STR) {
+    struct j2_str *s = (struct j2_str *)args[0].u.ptr;
+    alg = s->data; alen = s->len;
+  } else if (argc >= 1u && args[0].kind == J2_OBJ) {
+    struct j2_val nv = j2_obj_get(vm, (struct j2_obj *)args[0].u.ptr, "name", 4u);
+    if (nv.kind == J2_STR) {
+      struct j2_str *s = (struct j2_str *)nv.u.ptr;
+      alg = s->data; alen = s->len;
+    }
+  }
+  if (!alg || !j2_mem_eq_ci(alg, alen, "sha-256")) {
+    j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Unsupported algorithm", "NotSupportedError"));
+    return pv;
+  }
+  if (!vm->hooks.sha256) {
+    j2_promise_reject(vm, p, j2_make_dom_exception(vm, "SHA-256 unavailable", "NotSupportedError"));
+    return pv;
+  }
+  if (argc >= 2u && args[1].kind == J2_TYPED) {
+    struct j2_typed *t = (struct j2_typed *)args[1].u.ptr;
+    src = t->bytes;
+    slen = t->len * (t->elem_kind == 5 ? 4u : (size_t)t->elem_kind);
+  } else if (argc >= 2u && args[1].kind == J2_OBJ &&
+             ((struct j2_obj *)args[1].u.ptr)->backing) {
+    struct j2_typed *b = ((struct j2_obj *)args[1].u.ptr)->backing;
+    src = b->bytes; slen = b->len;
+  } else {
+    j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Invalid buffer", "TypeError"));
+    return pv;
+  }
+  if (vm->hooks.sha256(vm->hooks.user_ctx, src, slen, dig) != 0) {
+    j2_promise_reject(vm, p, j2_make_dom_exception(vm, "Digest failed", "OperationError"));
+    return pv;
+  }
+  ab = j2_obj_new(vm, NULL);
+  ab->is_arraybuf = 1u;
+  ab->backing = j2_typed_new(vm, 1, 32u);
+  if (ab->backing && ab->backing->bytes) memcpy(ab->backing->bytes, dig, 32u);
+  j2_obj_set_c(vm, ab, "byteLength", j2_v_num(32.0));
+  j2_promise_resolve(vm, p, j2_v_obj(ab));
+  return pv;
+}
+
+static void j2d_copy_lo(char *dst, size_t cap, const char *src, size_t len) {
+  size_t i;
+  for (i = 0u; i < len && i + 1u < cap; ++i)
+    dst[i] = (src[i] >= 'A' && src[i] <= 'Z') ? (char)(src[i] + 32) : src[i];
+  if (cap > 0u) dst[i] = '\0';
+}
+
+void capy_j2d_populate_location(struct j2_vm *vm) {
+  const char *u;
+  char orig[256], proto[32], host[256], hname[256], port[16];
+  char path[512], search[512], hash[256];
+  size_t ulen, colon = 0u, i, p = 0u;
+  int has_c = 0, is_hier = 0, is_http = 0, is_https = 0;
+  if (!vm || !vm->location_obj) return;
+  u = vm->page_url; ulen = j2_cstr_len(u);
+  orig[0] = proto[0] = host[0] = hname[0] = port[0] = path[0] = search[0] = hash[0] = '\0';
+  (void)capy_j2d_origin(u, orig, sizeof(orig));
+  for (i = 0u; i < ulen && u[i] != '/' && u[i] != '?' && u[i] != '#'; ++i)
+    if (u[i] == ':') { colon = i; has_c = 1; break; }
+  if (has_c && colon > 0u) {
+    j2d_copy_lo(proto, sizeof(proto), u, colon + 1u);
+    is_http = (strcmp(proto, "http:") == 0);
+    is_https = (strcmp(proto, "https:") == 0);
+    if (colon + 2u < ulen && u[colon + 1u] == '/' && u[colon + 2u] == '/') {
+      is_hier = 1; p = colon + 3u;
+    } else p = colon + 1u;
+  }
+  if (is_hier) {
+    size_t as = p, ae, hs, he, ps = 0u, pe = 0u, at = as;
+    int has_at = 0, in_br = 0, has_pt = 0;
+    while (p < ulen && u[p] != '/' && u[p] != '?' && u[p] != '#')
+      { if (u[p] == '@') { at = p; has_at = 1; } p++; }
+    ae = p; hs = has_at ? (at + 1u) : as; he = ae;
+    for (i = hs; i < ae; ++i) {
+      if (u[i] == '[') in_br = 1;
+      else if (u[i] == ']') in_br = 0;
+      else if (u[i] == ':' && !in_br) { he = i; ps = i + 1u; pe = ae; has_pt = 1; break; }
+    }
+    j2d_copy_lo(hname, sizeof(hname), u + hs, he - hs);
+    if (has_pt && pe > ps) {
+      capy_j2d_copy(port, sizeof(port), u + ps, pe - ps);
+      if ((is_http && strcmp(port, "80") == 0) || (is_https && strcmp(port, "443") == 0))
+        port[0] = '\0';
+    }
+    capy_j2d_copy(host, sizeof(host), hname, j2_cstr_len(hname));
+    if (port[0] != '\0') {
+      size_t hl = j2_cstr_len(host);
+      if (hl + 1u < sizeof(host)) {
+        host[hl] = ':';
+        capy_j2d_copy(host + hl + 1u, sizeof(host) - hl - 1u, port, j2_cstr_len(port));
+      }
+    }
+    if (p < ulen && u[p] == '/') {
+      size_t rs = p; while (p < ulen && u[p] != '?' && u[p] != '#') p++;
+      capy_j2d_copy(path, sizeof(path), u + rs, p - rs);
+    } else { path[0] = '/'; path[1] = '\0'; }
+  } else {
+    size_t rs = p; while (p < ulen && u[p] != '?' && u[p] != '#') p++;
+    if (p > rs) capy_j2d_copy(path, sizeof(path), u + rs, p - rs);
+  }
+  if (p < ulen && u[p] == '?') {
+    size_t qs = p; while (p < ulen && u[p] != '#') p++;
+    if (p - qs > 1u) capy_j2d_copy(search, sizeof(search), u + qs, p - qs);
+  }
+  if (p < ulen && u[p] == '#' && ulen - p > 1u)
+    capy_j2d_copy(hash, sizeof(hash), u + p, ulen - p);
+  j2_obj_set_c(vm, vm->location_obj, "href", j2_v_str(j2_str_c(vm, u)));
+  j2_obj_set_c(vm, vm->location_obj, "origin", j2_v_str(j2_str_c(vm, orig)));
+  j2_obj_set_c(vm, vm->location_obj, "protocol", j2_v_str(j2_str_c(vm, proto)));
+  j2_obj_set_c(vm, vm->location_obj, "host", j2_v_str(j2_str_c(vm, host)));
+  j2_obj_set_c(vm, vm->location_obj, "hostname", j2_v_str(j2_str_c(vm, hname)));
+  j2_obj_set_c(vm, vm->location_obj, "port", j2_v_str(j2_str_c(vm, port)));
+  j2_obj_set_c(vm, vm->location_obj, "pathname", j2_v_str(j2_str_c(vm, path)));
+  j2_obj_set_c(vm, vm->location_obj, "search", j2_v_str(j2_str_c(vm, search)));
+  j2_obj_set_c(vm, vm->location_obj, "hash", j2_v_str(j2_str_c(vm, hash)));
 }

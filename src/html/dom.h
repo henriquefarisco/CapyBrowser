@@ -80,6 +80,14 @@ struct capy_dom_node {
   size_t next_sibling;
 };
 
+#define CAPY_DOM_MAX_SHADOW_ROOTS 16u
+
+struct capy_dom_shadow_link {
+  size_t host_node;
+  size_t sr_node;
+  uint8_t is_open;
+};
+
 struct capy_dom_doc {
   struct capy_dom_node nodes[CAPY_DOM_MAX_NODES];
   size_t node_count;
@@ -90,6 +98,9 @@ struct capy_dom_doc {
   size_t root; /* index of the synthetic CAPY_DOM_DOCUMENT node */
   int truncated;
   struct capy_dom_warnings warnings;
+  /* Wave 6 additive: attached Shadow DOM roots for layout/style projection. */
+  struct capy_dom_shadow_link shadows[CAPY_DOM_MAX_SHADOW_ROOTS];
+  size_t shadow_count;
 };
 
 /*
@@ -162,6 +173,19 @@ size_t capy_dom_query_selector(const struct capy_dom_doc *doc, const char *sel,
  * on invalid tag or node pool exhaustion. */
 size_t capy_dom_create_element(struct capy_dom_doc *doc, const char *tag,
                                size_t tag_len);
+
+/* Optional flags for capy_html_parse_ex(). */
+#define CAPY_HTML_FLAG_ADOPTION_AGENCY 1u
+
+int capy_html_parse_ex(const char *html, size_t html_len,
+                       struct capy_dom_doc *doc, int scripting_enabled,
+                       unsigned int flags);
+
+/* Wave 6 additive: streaming HTML5 parse over capy_html_stream_tok.
+ * Splits `html` into chunks of `chunk_size` bytes (0 = single chunk). */
+int capy_html_parse_streaming(const char *html, size_t html_len,
+                              size_t chunk_size, struct capy_dom_doc *doc,
+                              int scripting_enabled, unsigned int flags);
 
 /* Attach detached `child_idx` as last child of `parent_idx`. Rejects cycles or
  * already-attached children. Returns 1 on success, 0 otherwise. */

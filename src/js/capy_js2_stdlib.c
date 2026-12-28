@@ -18,6 +18,7 @@ void j2_mtask_push(struct j2_vm *vm, struct j2_val fn, struct j2_val arg) {
 
 void j2_drain_microtasks(struct j2_vm *vm) {
   int guard = 0;
+  vm->gc_lock++;
   while (vm->mtask_head != vm->mtask_tail && guard++ < 512) {
     struct j2_microtask mt = vm->mtasks[vm->mtask_head];
     vm->mtask_head = (vm->mtask_head + 1u) & 127u;
@@ -29,6 +30,7 @@ void j2_drain_microtasks(struct j2_vm *vm) {
       else vm->flow = saved_flow;
     }
   }
+  vm->gc_lock--;
 }
 
 static void j2_promise_notify(struct j2_vm *vm, struct j2_promise *p) {
@@ -253,7 +255,16 @@ static struct j2_str *js_esc_str(struct j2_vm *vm, const struct j2_str *st) {
   return j2_str_cat(vm, out, j2_str_c(vm, "\""));
 }
 
-struct j2_str *j2_json_stringify(struct j2_vm *vm, struct j2_val v, int depth) {
+static struct j2_str *js_indent_cat(struct j2_vm *vm, struct j2_str *out,
+                                    const char *ind, size_t ilen, int depth) {
+  int k;
+  out = j2_str_cat(vm, out, j2_str_c(vm, "\n"));
+  for (k = 0; k < depth; ++k) out = j2_str_cat(vm, out, j2_str_new(vm, ind, ilen));
+  return out;
+}
+
+static struct j2_str *js_stringify_ex(struct j2_vm *vm, struct j2_val v,
+                                      int depth, const char *ind, size_t ilen) {
   if (depth > 20) return j2_str_c(vm, "null");
   switch (v.kind) {
   case J2_NULL:
@@ -268,10 +279,13 @@ struct j2_str *j2_json_stringify(struct j2_vm *vm, struct j2_val v, int depth) {
     struct j2_arr *a = (struct j2_arr *)v.u.ptr;
     struct j2_str *out = j2_str_c(vm, "[");
     size_t i;
+    if (a->len == 0u) return j2_str_c(vm, "[]");
     for (i = 0u; i < a->len; ++i) {
       if (i > 0u) out = j2_str_cat(vm, out, j2_str_c(vm, ","));
-      out = j2_str_cat(vm, out, j2_json_stringify(vm, a->items[i], depth + 1));
+      if (ilen > 0u) out = js_indent_cat(vm, out, ind, ilen, depth + 1);
+      out = j2_str_cat(vm, out, js_stringify_ex(vm, a->items[i], depth + 1, ind, ilen));
     }
+    if (ilen > 0u) out = js_indent_cat(vm, out, ind, ilen, depth);
     return j2_str_cat(vm, out, j2_str_c(vm, "]"));
   }
   case J2_OBJ: {
@@ -286,14 +300,21 @@ struct j2_str *j2_json_stringify(struct j2_vm *vm, struct j2_val v, int depth) {
         continue;
       if (!first) out = j2_str_cat(vm, out, j2_str_c(vm, ","));
       first = 0;
+      if (ilen > 0u) out = js_indent_cat(vm, out, ind, ilen, depth + 1);
       out = j2_str_cat(vm, out, js_esc_str(vm, o->props[i].key));
-      out = j2_str_cat(vm, out, j2_str_c(vm, ":"));
-      out = j2_str_cat(vm, out, j2_json_stringify(vm, o->props[i].val, depth + 1));
+      out = j2_str_cat(vm, out, j2_str_c(vm, ilen > 0u ? ": " : ":"));
+      out = j2_str_cat(vm, out, js_stringify_ex(vm, o->props[i].val, depth + 1, ind, ilen));
     }
+    if (first) return j2_str_c(vm, "{}");
+    if (ilen > 0u) out = js_indent_cat(vm, out, ind, ilen, depth);
     return j2_str_cat(vm, out, j2_str_c(vm, "}"));
   }
   default: return j2_str_c(vm, "null");
   }
+}
+
+struct j2_str *j2_json_stringify(struct j2_vm *vm, struct j2_val v, int depth) {
+  return js_stringify_ex(vm, v, depth, NULL, 0u);
 }
 
 /* ---- Base64 + URI helpers ----------------------------------------------- */
@@ -427,8 +448,9 @@ void j2_stdlib_register_globals(struct j2_vm *vm) {
   j2_obj_set_c(vm, arr_ns, "from", j2_v_nat(J2N_ARR_FROM, 0u, 0u));
   j2_env_def(vm, vm->global_env, "Array", 5u, j2_v_obj(arr_ns), 0);
 
+  vm->str_ns = str_ns;
   j2_obj_set_c(vm, str_ns, "fromCharCode", j2_v_nat(J2N_STR_FROM_CHAR, 0u, 0u));
-  j2_env_def(vm, vm->global_env, "String", 6u, j2_v_obj(str_ns), 0);
+  j2_env_def(vm, vm->global_env, "String", 6u, j2_v_nat(J2N_STRING, 0u, 0u), 0);
 
   vm->promise_ns = prom_ns;
   j2_obj_set_c(vm, prom_ns, "resolve", j2_v_nat(J2N_PROMISE_RESOLVE, 0u, 0u));
@@ -464,6 +486,27 @@ void j2_stdlib_register_globals(struct j2_vm *vm) {
   j2_env_def(vm, vm->global_env, "Float32Array", 12u, j2_v_nat(J2N_TYPED_CTOR, 5u, 0u), 0);
   j2_env_def(vm, vm->global_env, "Float64Array", 12u, j2_v_nat(J2N_TYPED_CTOR, 8u, 0u), 0);
   j2_stdlib_register_extra(vm, obj_ns, prom_ns);
+}
+
+void j2_stdlib_mirror_window(struct j2_vm *vm) {
+  static const char *const k_std[] = {
+    "Math", "JSON", "Object", "Array", "String", "Number", "Boolean", "RegExp",
+    "Date", "Promise", "Map", "Set", "Error", "TypeError", "RangeError",
+    "SyntaxError", "ReferenceError", "Uint8Array", "Int32Array", "Float32Array",
+    "Float64Array", "parseInt", "parseFloat", "isNaN", "isFinite",
+    "encodeURIComponent", "decodeURIComponent", "btoa", "atob"
+  };
+  size_t i;
+  struct j2_val wv = j2_v_obj(vm->window_obj), v;
+  j2_env_def(vm, vm->global_env, "self", 4u, wv, 0);
+  j2_obj_set_c(vm, vm->window_obj, "window", wv);
+  j2_obj_set_c(vm, vm->window_obj, "self", wv);
+  j2_obj_set_c(vm, vm->window_obj, "globalThis", wv);
+  for (i = 0u; i < sizeof(k_std) / sizeof(k_std[0]); ++i) {
+    size_t l = j2_cstr_len(k_std[i]);
+    if (j2_env_get(vm->global_env, k_std[i], l, &v))
+      j2_obj_set(vm, vm->window_obj, k_std[i], l, v);
+  }
 }
 
 struct j2_val j2_stdlib_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
@@ -511,8 +554,23 @@ struct j2_val j2_stdlib_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
     struct j2_str *s = argc ? j2_to_str(vm, args[0]) : j2_str_c(vm, "");
     return j2_json_parse(vm, s->data, s->len);
   }
-  case J2N_JSON_STRINGIFY:
-    return j2_v_str(j2_json_stringify(vm, argc ? args[0] : j2_v_undef(), 0));
+  case J2N_JSON_STRINGIFY: {
+    char ind[12];
+    size_t ilen = 0u;
+    if (argc >= 3u) {
+      if (args[2].kind == J2_NUM) {
+        int n = (int)j2_to_num(args[2]);
+        if (n > 10) n = 10;
+        while (n > 0 && ilen < 10u) { ind[ilen++] = ' '; n--; }
+      } else if (args[2].kind == J2_STR) {
+        struct j2_str *sp = (struct j2_str *)args[2].u.ptr;
+        ilen = sp->len < 10u ? sp->len : 10u;
+        if (ilen > 0u) memcpy(ind, sp->data, ilen);
+      }
+    }
+    ind[ilen] = '\0';
+    return j2_v_str(js_stringify_ex(vm, argc ? args[0] : j2_v_undef(), 0, ind, ilen));
+  }
   case J2N_DATE_NOW: return j2_v_num((double)vm->now_ms);
   case J2N_DATE_CTOR: {
     struct j2_obj *d = j2_obj_new(vm, NULL);
@@ -609,14 +667,29 @@ struct j2_val j2_stdlib_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
   case J2N_ARR_IS_ARRAY: return j2_v_bool(argc && args[0].kind == J2_ARR);
   case J2N_ARR_FROM: {
     struct j2_arr *res = j2_arr_new(vm, 8u);
+    int has_map = (argc >= 2u && (args[1].kind == J2_FN || args[1].kind == J2_NATFN));
+    size_t i;
     if (argc && args[0].kind == J2_ARR) {
       struct j2_arr *src = (struct j2_arr *)args[0].u.ptr;
-      size_t i;
       for (i = 0u; i < src->len; ++i) j2_arr_push(vm, res, src->items[i]);
     } else if (argc && args[0].kind == J2_STR) {
       struct j2_str *s = (struct j2_str *)args[0].u.ptr;
-      size_t i;
       for (i = 0u; i < s->len; ++i) j2_arr_push(vm, res, j2_v_str(j2_str_new(vm, &s->data[i], 1u)));
+    } else if (argc && args[0].kind == J2_TYPED) {
+      struct j2_typed *t = (struct j2_typed *)args[0].u.ptr;
+      for (i = 0u; t && t->bytes && i < t->len; ++i) {
+        double v = t->elem_kind == 1 ? (double)t->bytes[i]
+                 : t->elem_kind == 4 ? (double)((const int32_t *)t->bytes)[i]
+                 : t->elem_kind == 5 ? (double)((const float *)t->bytes)[i]
+                                     : ((const double *)t->bytes)[i];
+        j2_arr_push(vm, res, j2_v_num(v));
+      }
+    }
+    if (has_map) {
+      for (i = 0u; i < res->len; ++i) {
+        struct j2_val ma[2] = {res->items[i], j2_v_num((double)i)};
+        res->items[i] = j2_call(vm, args[1], j2_v_undef(), ma, 2u);
+      }
     }
     return j2_v_arr(res);
   }
@@ -727,6 +800,61 @@ struct j2_val j2_stdlib_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
   }
   default: return j2_stdlib_call_extra_nat(vm, id, aux, args, argc);
   }
+}
+
+struct j2_val j2_stdlib_call_num(struct j2_vm *vm, double num,
+                                 const char *m, size_t mlen,
+                                 const struct j2_val *args, size_t argc) {
+  if (j2_mem_eq_ci(m, mlen, "tostring")) {
+    int radix = argc ? (int)j2_to_num(args[0]) : 10;
+    char buf[80];
+    if (radix == 10 || radix == 0) {
+      return j2_v_str(j2_str_new(vm, buf, j2_fmt_num(num, buf, sizeof(buf))));
+    }
+    if (radix >= 2 && radix <= 36) {
+      static const char dig[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+      int neg = (num < 0.0);
+      uint64_t u = (uint64_t)(neg ? -num : num);
+      char tmp[72];
+      size_t n = 0u, p = 0u;
+      if (num != num) return j2_v_str(j2_str_c(vm, "NaN"));
+      if (u == 0u) tmp[n++] = '0';
+      while (u > 0u && n < sizeof(tmp)) { tmp[n++] = dig[u % (uint64_t)radix]; u /= (uint64_t)radix; }
+      if (neg && p < sizeof(buf)) buf[p++] = '-';
+      while (n > 0u && p < sizeof(buf)) buf[p++] = tmp[--n];
+      return j2_v_str(j2_str_new(vm, buf, p));
+    }
+    return j2_v_str(j2_str_new(vm, buf, j2_fmt_num(num, buf, sizeof(buf))));
+  }
+  if (j2_mem_eq_ci(m, mlen, "tofixed")) {
+    int d = argc ? (int)j2_to_num(args[0]) : 0;
+    char buf[80];
+    double scale = 1.0, v;
+    int64_t ip, fp;
+    int i, neg;
+    size_t p = 0u, n = 0u;
+    char tmp[32];
+    if (d < 0) d = 0;
+    if (d > 12) d = 12;
+    neg = (num < 0.0);
+    v = neg ? -num : num;
+    for (i = 0; i < d; ++i) scale *= 10.0;
+    ip = (int64_t)v;
+    fp = (int64_t)((v - (double)ip) * scale + 0.5);
+    if ((double)fp >= scale) { fp = 0; ip++; }
+    if (neg) buf[p++] = '-';
+    if (ip == 0) tmp[n++] = '0';
+    while (ip > 0 && n < sizeof(tmp)) { tmp[n++] = (char)('0' + (ip % 10)); ip /= 10; }
+    while (n > 0 && p < sizeof(buf)) buf[p++] = tmp[--n];
+    if (d > 0 && p < sizeof(buf)) {
+      buf[p++] = '.';
+      n = 0u;
+      for (i = 0; i < d; ++i) { tmp[n++] = (char)('0' + (fp % 10)); fp /= 10; }
+      while (n > 0 && p < sizeof(buf)) buf[p++] = tmp[--n];
+    }
+    return j2_v_str(j2_str_new(vm, buf, p));
+  }
+  return j2_v_undef();
 }
 
 /* Array/String/RegExp/Map/Promise/Object/TypedArray live in capy_js2_stdlib_extra.c. */

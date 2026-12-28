@@ -22,6 +22,13 @@
 #define CAPY_STYLE_MAX_BG_URLS 64u
 #define CAPY_STYLE_BG_URL_MAX 512u
 #define CAPY_STYLE_MAX_HITS 256u
+#define CAPY_STYLE_MAX_IMPORTS 32u
+#define CAPY_STYLE_IMPORT_URL_MAX 128u
+#define CAPY_STYLE_MAX_IMPORT_DEPTH 8u
+#define CAPY_STYLE_MAX_KEYFRAMES 16u
+#define CAPY_STYLE_MAX_KF_STOPS 6u
+#define CAPY_STYLE_MAX_PSEUDO 256u
+#define CAPY_STYLE_PSEUDO_CONTENT_MAX 128u
 
 enum capy_display_kind {
   CAPY_DISP_BLOCK = 0,
@@ -97,6 +104,8 @@ struct capy_style_computed {
   int32_t padding[4];
   int32_t border_w[4];
   uint32_t border_color[4];
+  uint8_t border_color_set;
+  uint8_t border_none;
 
   struct capy_len width;
   struct capy_len height;
@@ -141,6 +150,8 @@ struct capy_style_computed {
   int grad_stops;
   int32_t grad_angle_deg;
   int32_t border_radius;
+  int border_radius_pct; /* fixed-point * 100 (e.g. 5000 = 50%), 0 = use px */
+  uint8_t float_dir;     /* 0 = none, 1 = left, 2 = right */
   int has_shadow;
   int32_t shadow_x;
   int32_t shadow_y;
@@ -158,11 +169,31 @@ struct capy_style_computed {
   enum capy_text_align text_align;
   int text_underline;
   int white_space_pre;
+  int white_space_wrap;
   int white_space_nowrap;
   int text_overflow_ellipsis;
   int list_style_none;
   int32_t z_index;
   uint8_t var_cycle_hit;
+
+  /* P08/P09 additive: transform, filter, and @keyframes animation metadata. */
+  int has_transform;
+  int32_t tx_px;
+  int32_t ty_px;
+  int32_t scale_x_pct; /* 100 = 1.0 */
+  int32_t scale_y_pct; /* 100 = 1.0 */
+  int32_t rotate_deg;
+  int has_filter;
+  uint32_t filter_blur_px;
+  uint16_t filter_brightness_pct; /* 100 = normal */
+  uint16_t filter_opacity_pct;    /* 100 = normal */
+  uint16_t filter_grayscale_pct;  /* 0 = normal */
+  char anim_name[40];
+  uint32_t anim_duration_ms;
+  uint32_t anim_delay_ms;
+  int anim_infinite;
+  uint32_t anim_iterations;
+  uint8_t anim_has_spec;
 };
 
 struct capy_style_decl {
@@ -197,6 +228,21 @@ struct capy_style_sheet {
   int prefers_dark;
   size_t hover_node;
   size_t focus_node;
+
+  /* P08/P09 additive: cycle-safe @import tracking & @keyframes rules. */
+  char imported_urls[CAPY_STYLE_MAX_IMPORTS][CAPY_STYLE_IMPORT_URL_MAX];
+  size_t imported_count;
+  uint32_t import_depth;
+  struct {
+    char name[40];
+    struct {
+      uint16_t pct_x10; /* 0..1000 */
+      size_t decl_start;
+      size_t decl_count;
+    } stops[CAPY_STYLE_MAX_KF_STOPS];
+    size_t stop_count;
+  } keyframes[CAPY_STYLE_MAX_KEYFRAMES];
+  size_t keyframe_count;
 };
 
 struct capy_style_match_hit {
@@ -210,6 +256,25 @@ struct capy_style_scoped_var {
   char value[96];
 };
 
+struct capy_style_pseudo {
+  size_t owner_node;
+  uint8_t is_after; /* 0 = ::before, 1 = ::after */
+  char content[CAPY_STYLE_PSEUDO_CONTENT_MAX];
+  size_t content_len;
+  uint32_t color;
+  uint32_t bg_color;
+  uint32_t font_size;
+  int font_bold;
+  int font_italic;
+  int32_t padding[4];
+  int32_t margin[4];
+  int32_t border_w[4];
+  uint32_t border_color;
+  int32_t border_radius;
+  enum capy_display_kind display;
+  uint8_t opacity;
+};
+
 struct capy_style_tree {
   struct capy_style_computed styles[CAPY_DOM_MAX_NODES];
   size_t node_count;
@@ -219,13 +284,40 @@ struct capy_style_tree {
   struct capy_style_match_hit hits[CAPY_STYLE_MAX_HITS];
   struct capy_style_scoped_var scoped_vars[CAPY_STYLE_MAX_VARS];
   size_t scoped_var_count;
+  /* P08/P09 additive: generated ::before / ::after boxes. */
+  struct capy_style_pseudo pseudos[CAPY_STYLE_MAX_PSEUDO];
+  size_t pseudo_count;
+  /* Wave 16 additive: parent color for `color: inherit` after UA defaults. */
+  uint32_t cur_parent_color;
 };
+
+/* Callback to fetch an @import stylesheet (host enforces CSP/CORS/quota).
+ * Return 0 on success with `*out_css`/`*out_len` valid during parse. */
+typedef int (*capy_style_import_fn)(void *ctx, const char *url, size_t url_len,
+                                    const char **out_css, size_t *out_len);
 
 /* Reset & parse CSS3 stylesheet (evaluates @media against viewport). */
 void capy_style_sheet_init(struct capy_style_sheet *sheet, uint32_t vp_w,
                            uint32_t vp_h, int prefers_dark);
 int capy_style_parse(struct capy_style_sheet *sheet, const char *css,
                      size_t css_len);
+int capy_style_parse_ex(struct capy_style_sheet *sheet, const char *css,
+                        size_t css_len, const char *base_url,
+                        capy_style_import_fn import_fn, void *import_ctx);
+
+/* Lookup generated ::before (is_after=0) or ::after (is_after=1) pseudo-element. */
+const struct capy_style_pseudo *capy_style_find_pseudo(
+    const struct capy_style_tree *tree, size_t owner_node, int is_after);
+
+/* Sample @keyframes animation onto `st` (or entire `tree`) at monotonic `now_ms`.
+ * When `reduce_motion` is non-zero, snaps to final keyframe stop cleanly.
+ * Returns 1 if any animated property was applied, 0 otherwise. */
+int capy_style_sample_animation(const struct capy_style_sheet *sheet,
+                                struct capy_style_computed *st,
+                                uint64_t now_ms, int reduce_motion);
+int capy_style_sample_tree(const struct capy_style_sheet *sheet,
+                           struct capy_style_tree *tree,
+                           uint64_t now_ms, int reduce_motion);
 
 /* Compute full CSS3 cascaded styles (UA sheet + author sheet + inline style=""
  * + !important + CSS custom properties + inheritance). */

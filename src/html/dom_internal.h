@@ -37,4 +37,30 @@ void capy_dom_append_child(struct capy_dom_doc *doc, size_t parent,
 /* Record a warning once, in fixed canonical order, saturating at the cap. */
 void capy_dom_warn(struct capy_dom_doc *doc, enum capy_dom_warning code);
 
+/* Shared tree-builder state between html_parse.c and html_parse_stream.c. */
+struct capy_html_token;
+#define CAPY_HP_AFE_MAX 32u
+
+struct capy_hp_state {
+  struct capy_dom_doc *doc;
+  size_t stack[CAPY_DOM_MAX_DEPTH];
+  size_t afe[CAPY_HP_AFE_MAX];
+  size_t afe_len;
+  size_t depth;
+  int scripting_enabled;
+  int use_aa;
+  int stream_mode;
+  int in_script_eof;
+  int enter_raw_req;
+  char raw_end_req[CAPY_DOM_TAG_MAX + 1];
+};
+
+void capy_hp_state_init(struct capy_hp_state *hp, struct capy_dom_doc *doc,
+                        int scripting_enabled, unsigned int flags,
+                        int stream_mode);
+void capy_hp_state_handle_token(struct capy_hp_state *hp,
+                                const struct capy_html_token *tok,
+                                const char *html_base, int text_decoded);
+void capy_hp_state_finish_stream(struct capy_hp_state *hp);
+
 #endif /* CAPY_DOM_INTERNAL_H */

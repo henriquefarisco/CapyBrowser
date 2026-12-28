@@ -2,7 +2,7 @@
  * capy-browser-core: CSS3 stylesheet parser, cascade, custom variables,
  * @media evaluator, UA stylesheet, and full selector matcher.
  */
-#include "css_style_internal.h"
+#include "css_style_int.h"
 
 #include <string.h>
 
@@ -315,8 +315,8 @@ int32_t capy_cs_len_to_px(struct capy_len l) {
 
 /* ---- @media evaluator -------------------------------------------------- */
 
-static int cs_eval_media(const struct capy_style_sheet *sh, const char *q,
-                         size_t qlen) {
+int capy_cs_eval_media(const struct capy_style_sheet *sh, const char *q,
+                       size_t qlen) {
   size_t i = 0u;
   cs_trim(&q, &qlen);
   if (qlen == 0u) return 1;
@@ -460,9 +460,9 @@ static size_t cs_skip_ws_cmt(const char *s, size_t len, size_t p) {
   return p;
 }
 
-static size_t cs_parse_decls(struct capy_style_sheet *sh, const char *s,
-                             size_t len, size_t p, size_t *out_start,
-                             size_t *out_count) {
+size_t capy_cs_parse_decls_pub(struct capy_style_sheet *sh, const char *s,
+                               size_t len, size_t p, size_t *out_start,
+                               size_t *out_count) {
   *out_start = sh->decl_count;
   while (p < len) {
     size_t ns, ne, vs, ve;
@@ -521,7 +521,8 @@ static size_t cs_parse_decls(struct capy_style_sheet *sh, const char *s,
 }
 
 static size_t cs_parse_range(struct capy_style_sheet *sh, const char *s,
-                             size_t len, size_t p) {
+                             size_t len, size_t p, const char *base_url,
+                             capy_style_import_fn import_fn, void *import_ctx) {
   while (p < len) {
     size_t st;
     p = cs_skip_ws_cmt(s, len, p);
@@ -534,7 +535,12 @@ static size_t cs_parse_range(struct capy_style_sheet *sh, const char *s,
       q_s = p;
       while (p < len && s[p] != '{' && s[p] != ';') p++;
       q_e = p;
-      if (p < len && s[p] == ';') { p++; continue; }
+      if (p < len && s[p] == ';') {
+        if (cs_eq_ci(s + kw_s, kw_e - kw_s, "import"))
+          capy_cs_handle_import(sh, s + q_s, q_e - q_s, base_url, import_fn, import_ctx);
+        p++;
+        continue;
+      }
       if (p < len && s[p] == '{') {
         size_t body_s = ++p, body_e, depth = 1;
         while (p < len && depth > 0) {
@@ -544,12 +550,14 @@ static size_t cs_parse_range(struct capy_style_sheet *sh, const char *s,
         }
         body_e = p;
         if (p < len && s[p] == '}') p++;
-        if ((cs_eq_ci(s + kw_s, kw_e - kw_s, "media") &&
-             cs_eval_media(sh, s + q_s, q_e - q_s)) ||
+        if (cs_eq_ci(s + kw_s, kw_e - kw_s, "keyframes")) {
+          capy_cs_parse_keyframes(sh, s + q_s, q_e - q_s, s + body_s, body_e - body_s);
+        } else if ((cs_eq_ci(s + kw_s, kw_e - kw_s, "media") &&
+             capy_cs_eval_media(sh, s + q_s, q_e - q_s)) ||
             cs_eq_ci(s + kw_s, kw_e - kw_s, "layer") ||
             (cs_eq_ci(s + kw_s, kw_e - kw_s, "supports") &&
              cs_eval_supports(s + q_s, q_e - q_s))) {
-          (void)cs_parse_range(sh, s, body_e, body_s);
+          (void)cs_parse_range(sh, s, body_e, body_s, base_url, import_fn, import_ctx);
         }
       }
       continue;
@@ -565,7 +573,7 @@ static size_t cs_parse_range(struct capy_style_sheet *sh, const char *s,
       size_t sel_list_len = p - st;
       size_t ds = 0u, dc = 0u;
       p++; /* '{' */
-      p = cs_parse_decls(sh, s, len, p, &ds, &dc);
+      p = capy_cs_parse_decls_pub(sh, s, len, p, &ds, &dc);
       if (dc > 0u) {
         size_t a = 0u, i;
         for (i = 0u; i <= sel_list_len; ++i) {
@@ -590,11 +598,17 @@ static size_t cs_parse_range(struct capy_style_sheet *sh, const char *s,
   return p;
 }
 
+int capy_style_parse_ex(struct capy_style_sheet *sheet, const char *css,
+                        size_t css_len, const char *base_url,
+                        capy_style_import_fn import_fn, void *import_ctx) {
+  if (!sheet || !css || css_len == 0u) return 0;
+  (void)cs_parse_range(sheet, css, css_len, 0u, base_url, import_fn, import_ctx);
+  return 1;
+}
+
 int capy_style_parse(struct capy_style_sheet *sheet, const char *css,
                      size_t css_len) {
-  if (!sheet || !css || css_len == 0u) return 0;
-  (void)cs_parse_range(sheet, css, css_len, 0u);
-  return 1;
+  return capy_style_parse_ex(sheet, css, css_len, NULL, NULL, NULL);
 }
 
 /* ---- Property application ---------------------------------------------- */

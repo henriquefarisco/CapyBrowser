@@ -24,14 +24,115 @@ static size_t cs_elem_type_index_in_parent(const struct capy_dom_doc *dom,
   return 0u;
 }
 
+static int cs_match_compound_d(const struct capy_dom_doc *dom, size_t node_idx,
+                               const char *s, size_t len,
+                               size_t hover_node, size_t focus_node,
+                               int depth, int *has_budget);
+
 static int cs_match_compound(const struct capy_dom_doc *dom, size_t node_idx,
                              const char *s, size_t len,
-                             size_t hover_node, size_t focus_node);
+                             size_t hover_node, size_t focus_node) {
+  int budget = 256;
+  return cs_match_compound_d(dom, node_idx, s, len, hover_node, focus_node,
+                             0, &budget);
+}
+
+static size_t cs_next_elem_sibling(const struct capy_dom_doc *dom,
+                                   size_t node_idx) {
+  size_t c = dom->nodes[node_idx].next_sibling;
+  while (c != CAPY_DOM_NONE && c < dom->node_count) {
+    if (dom->nodes[c].type == CAPY_DOM_ELEMENT) return c;
+    c = dom->nodes[c].next_sibling;
+  }
+  return CAPY_DOM_NONE;
+}
+
+static int cs_match_has_desc(const struct capy_dom_doc *dom, size_t root,
+                             const char *sel, size_t slen,
+                             size_t hover_node, size_t focus_node,
+                             int depth, int *budget) {
+  size_t c = dom->nodes[root].first_child;
+  while (c != CAPY_DOM_NONE && c < dom->node_count && *budget > 0) {
+    if (dom->nodes[c].type == CAPY_DOM_ELEMENT) {
+      (*budget)--;
+      if (cs_match_compound_d(dom, c, sel, slen, hover_node, focus_node,
+                              depth + 1, budget))
+        return 1;
+      if (cs_match_has_desc(dom, c, sel, slen, hover_node, focus_node,
+                            depth, budget))
+        return 1;
+    }
+    c = dom->nodes[c].next_sibling;
+  }
+  return 0;
+}
+
+static int cs_match_has_list(const struct capy_dom_doc *dom, size_t node_idx,
+                             const char *list, size_t len,
+                             size_t hover_node, size_t focus_node,
+                             int depth, int *budget) {
+  size_t a = 0u, i;
+  int paren = 0, bracket = 0;
+  if (depth >= 4 || !budget || *budget <= 0) return 0;
+  for (i = 0u; i <= len; ++i) {
+    if (i < len) {
+      if (list[i] == '(') paren++;
+      else if (list[i] == ')' && paren > 0) paren--;
+      else if (list[i] == '[') bracket++;
+      else if (list[i] == ']' && bracket > 0) bracket--;
+    }
+    if (i == len || (list[i] == ',' && paren == 0 && bracket == 0)) {
+      const char *part = list + a;
+      size_t plen = i - a;
+      cs_trim(&part, &plen);
+      if (plen > 0u) {
+        if (part[0] == '>') {
+          size_t c = dom->nodes[node_idx].first_child;
+          part++; plen--; cs_trim(&part, &plen);
+          while (c != CAPY_DOM_NONE && c < dom->node_count && *budget > 0) {
+            if (dom->nodes[c].type == CAPY_DOM_ELEMENT) {
+              (*budget)--;
+              if (cs_match_compound_d(dom, c, part, plen, hover_node,
+                                      focus_node, depth + 1, budget))
+                return 1;
+            }
+            c = dom->nodes[c].next_sibling;
+          }
+        } else if (part[0] == '+') {
+          size_t nx = cs_next_elem_sibling(dom, node_idx);
+          part++; plen--; cs_trim(&part, &plen);
+          if (nx != CAPY_DOM_NONE && *budget > 0) {
+            (*budget)--;
+            if (cs_match_compound_d(dom, nx, part, plen, hover_node,
+                                    focus_node, depth + 1, budget))
+              return 1;
+          }
+        } else if (part[0] == '~') {
+          size_t nx = cs_next_elem_sibling(dom, node_idx);
+          part++; plen--; cs_trim(&part, &plen);
+          while (nx != CAPY_DOM_NONE && *budget > 0) {
+            (*budget)--;
+            if (cs_match_compound_d(dom, nx, part, plen, hover_node,
+                                    focus_node, depth + 1, budget))
+              return 1;
+            nx = cs_next_elem_sibling(dom, nx);
+          }
+        } else {
+          if (cs_match_has_desc(dom, node_idx, part, plen, hover_node,
+                                focus_node, depth, budget))
+            return 1;
+        }
+      }
+      a = i + 1u;
+    }
+  }
+  return 0;
+}
 
 static int cs_match_selector_list(const struct capy_dom_doc *dom,
                                   size_t node_idx, const char *list,
                                   size_t len, size_t hover_node,
-                                  size_t focus_node) {
+                                  size_t focus_node, int depth, int *budget) {
   size_t a = 0u, i;
   int paren = 0, bracket = 0;
   for (i = 0u; i <= len; ++i) {
@@ -42,8 +143,8 @@ static int cs_match_selector_list(const struct capy_dom_doc *dom,
       else if (list[i] == ']' && bracket > 0) bracket--;
     }
     if (i == len || (list[i] == ',' && paren == 0 && bracket == 0)) {
-      if (i > a && cs_match_compound(dom, node_idx, list + a, i - a,
-                                     hover_node, focus_node)) {
+      if (i > a && cs_match_compound_d(dom, node_idx, list + a, i - a,
+                                       hover_node, focus_node, depth, budget)) {
         return 1;
       }
       a = i + 1u;
@@ -201,12 +302,13 @@ static int cs_is_empty_elem(const struct capy_dom_doc *dom,
   return 1;
 }
 
-static int cs_match_compound(const struct capy_dom_doc *dom, size_t node_idx,
-                             const char *s, size_t len,
-                             size_t hover_node, size_t focus_node) {
+static int cs_match_compound_d(const struct capy_dom_doc *dom, size_t node_idx,
+                               const char *s, size_t len,
+                               size_t hover_node, size_t focus_node,
+                               int depth, int *has_budget) {
   const struct capy_dom_node *nd;
   size_t i = 0u;
-  if (node_idx >= dom->node_count) return 0;
+  if (depth > 4 || node_idx >= dom->node_count) return 0;
   nd = &dom->nodes[node_idx];
   if (nd->type != CAPY_DOM_ELEMENT) return 0;
   cs_trim(&s, &len);
@@ -278,9 +380,16 @@ static int cs_match_compound(const struct capy_dom_doc *dom, size_t node_idx,
                  cs_eq_ci(s + st, nlen, "active")) {
         if (focus_node == CAPY_DOM_NONE || node_idx != focus_node) return 0;
       } else if (cs_eq_ci(s + st, nlen, "not") && ps) {
-        if (cs_match_compound(dom, node_idx, s + ps, pe - ps,
-                              hover_node, focus_node))
+        if (cs_match_compound_d(dom, node_idx, s + ps, pe - ps,
+                                hover_node, focus_node, depth + 1, has_budget))
           return 0;
+      } else if (cs_eq_ci(s + st, nlen, "has") && ps) {
+        int local_budget = has_budget ? *has_budget : 256;
+        if (local_budget > 256) local_budget = 256;
+        if (!cs_match_has_list(dom, node_idx, s + ps, pe - ps,
+                               hover_node, focus_node, depth, &local_budget))
+          return 0;
+        if (has_budget) *has_budget = local_budget;
       } else if (cs_eq_ci(s + st, nlen, "nth-child") && ps) {
         size_t tot = 0u, idx = cs_elem_index_in_parent(dom, node_idx, &tot);
         if (!cs_match_nth(s + ps, pe - ps, idx)) return 0;
@@ -290,7 +399,8 @@ static int cs_match_compound(const struct capy_dom_doc *dom, size_t node_idx,
       } else if ((cs_eq_ci(s + st, nlen, "is") ||
                   cs_eq_ci(s + st, nlen, "where")) && ps) {
         if (!cs_match_selector_list(dom, node_idx, s + ps, pe - ps,
-                                    hover_node, focus_node)) {
+                                    hover_node, focus_node, depth + 1,
+                                    has_budget)) {
           return 0;
         }
       } else if (cs_eq_ci(s + st, nlen, "checked")) {
@@ -478,6 +588,29 @@ size_t capy_style_query_one(const struct capy_dom_doc *dom, size_t scope_root,
   return CAPY_DOM_NONE;
 }
 
+int cs_extract_pseudo_elem(const char *sel, size_t len, size_t *base_len) {
+  size_t l = len;
+  while (l > 0u && cs_is_space(sel[l - 1u])) l--;
+  if (l >= 8u && cs_eq_ci(sel + l - 8u, 8u, "::before")) {
+    if (base_len) *base_len = l - 8u;
+    return 1;
+  }
+  if (l >= 7u && cs_eq_ci(sel + l - 7u, 7u, ":before")) {
+    if (base_len) *base_len = l - 7u;
+    return 1;
+  }
+  if (l >= 7u && cs_eq_ci(sel + l - 7u, 7u, "::after")) {
+    if (base_len) *base_len = l - 7u;
+    return 2;
+  }
+  if (l >= 6u && cs_eq_ci(sel + l - 6u, 6u, ":after")) {
+    if (base_len) *base_len = l - 6u;
+    return 2;
+  }
+  if (base_len) *base_len = len;
+  return 0;
+}
+
 uint32_t cs_calc_specificity(const char *sel, size_t len) {
   uint32_t ids = 0u, cls = 0u, tags = 0u;
   size_t i = 0u;
@@ -487,8 +620,43 @@ uint32_t cs_calc_specificity(const char *sel, size_t len) {
     else if (c == '.') { cls++; i++; while (i < len && cs_is_ident(sel[i])) i++; }
     else if (c == '[') { cls++; while (i < len && sel[i] != ']') i++; if (i < len) i++; }
     else if (c == ':') {
-      cls++; i++; if (i < len && sel[i] == ':') i++;
+      size_t ps, pe, nlen;
+      int dbl = 0;
+      i++;
+      if (i < len && sel[i] == ':') { dbl = 1; i++; }
+      ps = i;
       while (i < len && cs_is_ident(sel[i])) i++;
+      nlen = i - ps;
+      if (i < len && sel[i] == '(') {
+        int d = 1;
+        size_t as = ++i;
+        while (i < len && d > 0) {
+          if (sel[i] == '(') d++;
+          else if (sel[i] == ')') d--;
+          if (d > 0) i++;
+        }
+        pe = i;
+        if (i < len && sel[i] == ')') i++;
+        if (cs_eq_ci(sel + ps, nlen, "has") || cs_eq_ci(sel + ps, nlen, "is") ||
+            cs_eq_ci(sel + ps, nlen, "not")) {
+          uint32_t best = 0u, a = as, k;
+          for (k = as; k <= pe; ++k) {
+            if (k == pe || sel[k] == ',') {
+              uint32_t sub = cs_calc_specificity(sel + a, k - a);
+              if (sub > best) best = sub;
+              a = k + 1u;
+            }
+          }
+          ids += best / 10000u;
+          cls += (best / 100u) % 100u;
+          tags += best % 100u;
+        } else if (!cs_eq_ci(sel + ps, nlen, "where")) {
+          cls++;
+        }
+      } else {
+        if (dbl) tags++;
+        else cls++;
+      }
     } else if (cs_is_ident(c)) {
       tags++; while (i < len && cs_is_ident(sel[i])) i++;
     } else {
@@ -584,7 +752,9 @@ void capy_style_emit_computed(const struct capy_style_computed *st,
   emit(ctx, "visibility", st->visibility_hidden ? "hidden" : "visible");
   emit(ctx, "overflow", st->overflow_hidden ? "hidden" : "visible");
   cs_emit_pair(emit, ctx, "white-space", "whiteSpace",
-               st->white_space_pre ? "pre" : (st->white_space_nowrap ? "nowrap" : "normal"));
+               st->white_space_wrap ? "pre-wrap"
+                   : (st->white_space_pre ? "pre"
+                   : (st->white_space_nowrap ? "nowrap" : "normal")));
   if (st->opacity >= 255u) {
     emit(ctx, "opacity", "1");
   } else if (st->opacity == 0u) {
@@ -632,4 +802,13 @@ void capy_style_emit_computed(const struct capy_style_computed *st,
   cs_emit_pair(emit, ctx, "padding-bottom", "paddingBottom", buf);
   cs_fmt_i32_px(st->padding[3], buf, sizeof(buf));
   cs_emit_pair(emit, ctx, "padding-left", "paddingLeft", buf);
+  if (st->has_transform) {
+    emit(ctx, "transform", "matrix(...)");
+  }
+  if (st->has_filter) {
+    emit(ctx, "filter", st->filter_blur_px > 0u ? "blur()" : "active");
+  }
+  if (st->anim_has_spec && st->anim_name[0]) {
+    cs_emit_pair(emit, ctx, "animation-name", "animationName", st->anim_name);
+  }
 }

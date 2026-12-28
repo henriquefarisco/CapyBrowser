@@ -2,6 +2,7 @@
  * CapyJS 2.0: Function & class parser (split from capy_js2_eval.c <= 900 LOC).
  */
 #include "capy_js2_eval_int.h"
+#include "capy_js2_tokbuf.h"
 
 #include <string.h>
 
@@ -11,7 +12,7 @@ struct j2_fn *capy_j2_parse_fn_def(struct j2_vm *vm, struct j2_lx *lx,
   struct j2_fn *f = j2_fn_new(vm);
   struct j2_str *tmp_p[16];
   const char *tmp_ds[16];
-  size_t tmp_dl[16], pc = 0u, bs, be;
+  size_t tmp_dl[16], pc = 0u;
   f->is_async = is_async;
   f->closure = vm->cur_env;
   f->prototype = j2_obj_new(vm, super_proto);
@@ -59,21 +60,7 @@ struct j2_fn *capy_j2_parse_fn_def(struct j2_vm *vm, struct j2_lx *lx,
     memcpy(f->def_src, tmp_ds, pc * sizeof(*f->def_src));
     memcpy(f->def_len, tmp_dl, pc * sizeof(*f->def_len));
   }
-  if (lx->cur.k == TK_LB) {
-    int d = 1;
-    bs = lx->pos;
-    j2_lx_next(lx);
-    while (lx->cur.k != TK_EOF && d > 0) {
-      if (lx->cur.k == TK_LB) d++;
-      else if (lx->cur.k == TK_RB) d--;
-      if (d > 0) j2_lx_next(lx);
-    }
-    be = (size_t)(lx->cur.p - lx->s);
-    if (lx->cur.k == TK_RB) j2_lx_next(lx);
-    f->body_src = lx->s + bs;
-    f->body_len = (be >= bs) ? (be - bs) : 0u;
-    f->is_expr_body = 0;
-  }
+  if (lx->cur.k == TK_LB) (void)j2_lx_slice_block(lx, f);
   return f;
 }
 

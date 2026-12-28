@@ -175,11 +175,19 @@ uint32_t capy_cv_parse_color(const char *s, size_t len, uint32_t fallback) {
     while (p < len && ci < 4) {
       size_t start;
       int ok = 0;
-      while (p < len && ((unsigned char)s[p] <= 0x20u || s[p] == ',')) p++;
+      while (p < len && ((unsigned char)s[p] <= 0x20u || s[p] == ',' || s[p] == '/')) p++;
       if (p >= len || s[p] == ')') break;
       start = p;
-      while (p < len && s[p] != ',' && s[p] != ')') p++;
-      comp[ci++] = capy_js_parse_float_str(s + start, p - start, &ok);
+      while (p < len && s[p] != ',' && s[p] != ')' && s[p] != '/' &&
+             (unsigned char)s[p] > 0x20u) p++;
+      {
+        size_t tlen = p - start;
+        int is_pct = (tlen > 0u && s[p - 1u] == '%');
+        if (is_pct) tlen--;
+        comp[ci] = capy_js_parse_float_str(s + start, tlen, &ok);
+        if (ci == 3 && is_pct) comp[ci] *= 0.01;
+      }
+      ci++;
     }
     if (ci >= 3) {
       uint32_t r = comp[0] < 0 ? 0u : (comp[0] > 255 ? 255u : (uint32_t)comp[0]);

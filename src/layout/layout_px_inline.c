@@ -111,7 +111,11 @@ int lpx_is_replaced(const struct capy_dom_node *nd) {
 int lpx_is_hidden_input(const struct capy_dom_doc *dom, size_t idx) {
   const struct capy_dom_node *nd = &dom->nodes[idx];
   size_t off = 0u, len = 0u;
-  if (nd->type != CAPY_DOM_ELEMENT || strcmp(nd->name, "input") != 0) return 0;
+  if (nd->type != CAPY_DOM_ELEMENT) return 0;
+  if (capy_dom_find_attr(dom, nd, "hidden", &off, &len) &&
+      !(len == 11u && memcmp(dom->strings + off, "until-found", 11u) == 0))
+    return 1;
+  if (strcmp(nd->name, "input") != 0) return 0;
   return capy_dom_find_attr(dom, nd, "type", &off, &len) &&
          len == 6u && memcmp(dom->strings + off, "hidden", 6u) == 0;
 }
@@ -198,11 +202,34 @@ void lpx_emit_text_wrapped(struct lpx_ctx *c, size_t dom_node,
   while (pos < blen) {
     size_t line_s = pos, fit_end = pos, p = pos;
     int32_t line_px = 0;
-    if (st->white_space_pre) {
+    if (st->white_space_pre && !st->white_space_wrap) {
       while (p < blen && buf[p] != '\n') p++;
       fit_end = p;
       if (p < blen && buf[p] == '\n') p++;
       pos = p;
+    } else if (st->white_space_pre && st->white_space_wrap) {
+      int32_t rem = (x + avail_w) - *cur_x;
+      size_t last_sp = line_s;
+      if (rem < (int32_t)fs && *cur_x > x) {
+        lpx_align_line(c->dl, *line_first_node, *cur_x - x, avail_w, st->text_align);
+        *cur_x = x; *cur_y += *line_h_io; *line_h_io = lh;
+        *line_first_node = c->dl->node_count; rem = avail_w;
+      }
+      while (p < blen && buf[p] != '\n') {
+        size_t adv = 1u;
+        int32_t w;
+        while (p + adv < blen && ((unsigned char)buf[p + adv] & 0xC0u) == 0x80u) adv++;
+        w = (int32_t)lpx_measure(c, buf + line_s, (p + adv) - line_s, fs, st->font_bold);
+        if (w > rem && p > line_s) {
+          fit_end = (last_sp > line_s) ? last_sp : p;
+          break;
+        }
+        p += adv;
+        if (buf[p - 1u] == ' ') last_sp = p;
+        fit_end = p;
+      }
+      pos = fit_end;
+      if (pos < blen && buf[pos] == '\n') pos++;
     } else if (st->white_space_nowrap) {
       fit_end = blen;
       pos = blen;
@@ -556,9 +583,27 @@ int32_t lpx_layout_replaced(struct lpx_ctx *c, size_t idx, int32_t x,
     has_val = capy_dom_find_attr(c->dom, nd, "value", &val_off, &val_len);
     {
       int32_t def_w = 240;
-      int32_t def_h = strcmp(nd->name, "textarea") == 0 ? 72 : 34;
+      int32_t def_h = 34;
       int32_t pad_x = st->padding[1] + st->padding[3];
       int32_t pad_y = st->padding[0] + st->padding[2];
+      if (strcmp(nd->name, "textarea") == 0) {
+        size_t ro = 0u, rl = 0u;
+        def_h = 72;
+        if (capy_dom_find_attr(c->dom, nd, "rows", &ro, &rl) && rl > 0u) {
+          int32_t rows = 0;
+          size_t ri = 0u;
+          while (ri < rl && c->dom->strings[ro + ri] >= '0' &&
+                 c->dom->strings[ro + ri] <= '9') {
+            if (rows < 100) rows = rows * 10 + (c->dom->strings[ro + ri] - '0');
+            ri++;
+          }
+          if (rows > 0) {
+            if (rows > 20) rows = 20;
+            def_h = rows * (int32_t)lpx_lh(st) + pad_y;
+            if (rows == 1 && def_h < 34) def_h = 34;
+          }
+        }
+      }
       if (is_submit) {
         int32_t tw = has_val
                          ? (int32_t)lpx_measure(c, c->dom->strings + val_off,
@@ -576,7 +621,8 @@ int32_t lpx_layout_replaced(struct lpx_ctx *c, size_t idx, int32_t x,
         def_w = avail_w;
       }
       w = lpx_resolve_len(st->width, avail_w, def_w);
-      h = lpx_resolve_len(st->height, avail_w, def_h);
+      h = (st->height.unit == CAPY_LEN_PCT) ? def_h
+                                            : lpx_resolve_len(st->height, avail_w, def_h);
     }
     if (is_submit && has_val) {
       int32_t min_w = (int32_t)lpx_measure(c, c->dom->strings + val_off, val_len,
@@ -591,7 +637,8 @@ int32_t lpx_layout_replaced(struct lpx_ctx *c, size_t idx, int32_t x,
         fn->dom_node = idx; fn->media_flags = flags;
         fn->color = st->bg_color ? st->bg_color : (is_submit ? 0xFFF1F5F9u : 0xFFFFFFFFu);
         fn->fg_color = st->color;
-        fn->border_color = st->border_color[0] ? st->border_color[0] : 0xFFCBD5E1u;
+        fn->border_color = st->border_none ? 0x00000000u
+                         : (st->border_color_set ? st->border_color[0] : 0xFFCBD5E1u);
         fn->radius = st->border_radius ? st->border_radius : 8;
         fn->font_size = st->font_size ? st->font_size : 14u;
         fn->font_bold = st->font_bold;
@@ -619,7 +666,8 @@ int32_t lpx_layout_replaced(struct lpx_ctx *c, size_t idx, int32_t x,
       return 0;
     }
     w = lpx_resolve_len(st->width, avail_w, tw + pad_x + 20);
-    h = lpx_resolve_len(st->height, avail_w, (int32_t)lpx_lh(st) + pad_y);
+    h = (st->height.unit == CAPY_LEN_PCT) ? ((int32_t)lpx_lh(st) + pad_y)
+                                          : lpx_resolve_len(st->height, avail_w, (int32_t)lpx_lh(st) + pad_y);
     if (tlen > 0u) {
       if (w < tw + 16 && tw + 16 <= avail_w) w = tw + 16;
       if (h < (int32_t)lpx_lh(st) + 8) h = (int32_t)lpx_lh(st) + 8;
@@ -633,7 +681,9 @@ int32_t lpx_layout_replaced(struct lpx_ctx *c, size_t idx, int32_t x,
         bn->dom_node = idx;
         bn->color = st->bg_color ? st->bg_color : (tlen > 0u ? 0xFFF1F5F9u : 0x00000000u);
         bn->fg_color = st->color;
-        bn->border_color = st->border_color[0] ? st->border_color[0] : (tlen > 0u ? 0xFFCBD5E1u : 0x00000000u);
+        bn->border_color = st->border_none ? 0x00000000u
+                         : (st->border_color_set ? st->border_color[0]
+                         : (tlen > 0u ? 0xFFCBD5E1u : 0x00000000u));
         bn->radius = st->border_radius ? st->border_radius : 8;
         bn->font_size = st->font_size ? st->font_size : 14u;
         bn->font_bold = st->font_bold;
@@ -660,41 +710,88 @@ int32_t lpx_layout_replaced(struct lpx_ctx *c, size_t idx, int32_t x,
   return h;
 }
 
-static int32_t lpx_measure_words_w(struct lpx_ctx *c, const char *raw,
-                                   size_t raw_len,
-                                   const struct capy_style_computed *st) {
+static int32_t lpx_measure_words_w(struct lpx_ctx *c, const char *raw, size_t raw_len,
+                                   const struct capy_style_computed *st, int keep_lead_sp) {
   char buf[256];
   size_t blen = lpx_collapse_ws(raw, raw_len, st->white_space_pre, buf, sizeof(buf));
   uint32_t fs = st->font_size ? st->font_size : 14u;
   size_t p = 0u;
   int32_t total = 0;
   if (blen == 0u) return 0;
-  while (p < blen && !st->white_space_pre && buf[p] == ' ') p++;
-  if (st->white_space_pre || st->white_space_nowrap) {
+  while (p < blen && !st->white_space_pre && !keep_lead_sp && buf[p] == ' ') p++;
+  if ((st->white_space_pre && !st->white_space_wrap) || st->white_space_nowrap) {
     return (int32_t)lpx_measure(c, buf + p, blen - p, fs, st->font_bold);
   }
   /* Sum the exact same word chunks that lpx_emit_text_wrapped measures so
    * per-chunk rounding never underestimates line width by 1 px and wraps. */
-  while (p < blen) {
-    size_t ws = p, we;
-    while (p < blen && buf[p] == ' ') p++;
-    we = p;
-    while (we < blen && buf[we] != ' ') we++;
-    total += (int32_t)lpx_measure(c, buf + ws, we - ws, fs, st->font_bold);
-    p = we;
+  {
+    int32_t whole = (int32_t)lpx_measure(c, buf + p, blen - p, fs, st->font_bold);
+    while (p < blen) {
+      size_t ws = p, we;
+      while (p < blen && buf[p] == ' ') p++;
+      we = p;
+      while (we < blen && buf[we] != ' ') we++;
+      total += (int32_t)lpx_measure(c, buf + ws, we - ws, fs, st->font_bold);
+      p = we;
+    }
+    return whole > total ? whole : total;
   }
+}
+
+static int32_t lpx_measure_intrinsic_rec(struct lpx_ctx *c, size_t idx, int32_t max_w, int depth, int keep_lead_sp);
+
+static int32_t lpx_measure_slot_w(struct lpx_ctx *c, size_t slot_idx,
+                                  int32_t max_w, int depth, int *matched_out) {
+  const struct capy_dom_node *snd = &c->dom->nodes[slot_idx];
+  size_t host = c->shadow_host, s_off = 0u, s_len = 0u, ch;
+  int has_name, matched = 0;
+  int32_t total = 0;
+  if (matched_out) *matched_out = 0;
+  if (host == CAPY_DOM_NONE || host >= c->dom->node_count) return 0;
+  has_name = capy_dom_find_attr(c->dom, snd, "name", &s_off, &s_len);
+  c->shadow_host = CAPY_DOM_NONE;
+  ch = c->dom->nodes[host].first_child;
+  while (ch != CAPY_DOM_NONE && ch < c->dom->node_count) {
+    const struct capy_dom_node *cn = &c->dom->nodes[ch];
+    const struct capy_style_computed *cs = &c->styles->styles[ch];
+    size_t c_off = 0u, c_len = 0u;
+    int is_match = 0;
+    int has_cslot = (cn->type == CAPY_DOM_ELEMENT) &&
+                    capy_dom_find_attr(c->dom, cn, "slot", &c_off, &c_len);
+    if (!has_name || s_len == 0u) is_match = (!has_cslot || c_len == 0u);
+    else if (has_cslot && c_len == s_len)
+      is_match = (memcmp(c->dom->strings + c_off, c->dom->strings + s_off, s_len) == 0);
+    if (is_match && cs->display != CAPY_DISP_NONE) {
+      matched = 1;
+      total += lpx_measure_intrinsic_rec(c, ch, max_w, depth + 1, 0) +
+               cs->margin[1] + cs->margin[3];
+    }
+    ch = cn->next_sibling;
+  }
+  c->shadow_host = host;
+  if (matched_out) *matched_out = matched;
   return total;
 }
 
-static int32_t lpx_measure_intrinsic_rec(struct lpx_ctx *c, size_t idx,
-                                         int32_t max_w, int depth) {
+static int32_t lpx_measure_intrinsic_rec(struct lpx_ctx *c, size_t idx, int32_t max_w, int depth, int keep_lead_sp) {
   const struct capy_dom_node *nd = &c->dom->nodes[idx];
   const struct capy_style_computed *st = &c->styles->styles[idx];
   int32_t extra_x = st->padding[1] + st->padding[3] + st->border_w[1] + st->border_w[3];
-  if (st->width.unit == CAPY_LEN_PX) return st->width.value / 100 + (st->border_box ? 0 : extra_x);
-  if (st->width.unit == CAPY_LEN_PCT) return lpx_resolve_len(st->width, max_w, max_w);
-  if (nd->type == CAPY_DOM_TEXT)
-    return lpx_measure_words_w(c, c->dom->strings + nd->text_off, nd->text_len, st);
+  int32_t min_w = 0;
+  size_t sr_node;
+  if (st->min_width.unit == CAPY_LEN_PX || st->min_width.unit == CAPY_LEN_PCT) {
+    min_w = lpx_resolve_len(st->min_width, max_w, 0);
+    if (!st->border_box) min_w += extra_x;
+  }
+  if (st->width.unit == CAPY_LEN_PX) {
+    int32_t w = st->width.value / 100 + (st->border_box ? 0 : extra_x);
+    return w > min_w ? w : min_w;
+  }
+  if (st->width.unit == CAPY_LEN_PCT) {
+    int32_t w = lpx_resolve_len(st->width, max_w, max_w);
+    return w > min_w ? w : min_w;
+  }
+  if (nd->type == CAPY_DOM_TEXT) return lpx_measure_words_w(c, c->dom->strings + nd->text_off, nd->text_len, st, keep_lead_sp);
   if (lpx_is_replaced(nd)) {
     if (strcmp(nd->name, "svg") == 0) return lpx_attr_px(c->dom, nd, "width", 32);
     if (strcmp(nd->name, "img") == 0) return lpx_attr_px(c->dom, nd, "width", 120);
@@ -703,43 +800,97 @@ static int32_t lpx_measure_intrinsic_rec(struct lpx_ctx *c, size_t idx,
     if (strcmp(nd->name, "button") == 0) {
       char txt[128];
       size_t tl = capy_dom_get_text(c->dom, idx, txt, sizeof(txt));
-      return (int32_t)lpx_measure(c, txt, tl, st->font_size, st->font_bold) + extra_x + 16;
+      int32_t w = (int32_t)lpx_measure(c, txt, tl, st->font_size, st->font_bold) + extra_x + 16;
+      return w > min_w ? w : min_w;
+    }
+    if (strcmp(nd->name, "input") == 0) {
+      size_t off = 0u, len = 0u;
+      if (capy_dom_find_attr(c->dom, nd, "value", &off, &len) ||
+          capy_dom_find_attr(c->dom, nd, "placeholder", &off, &len)) {
+        int32_t iw = (int32_t)lpx_measure(c, c->dom->strings + off, len, st->font_size, st->font_bold) + extra_x + 24;
+        if (iw > 180) return iw < max_w ? iw : max_w;
+      }
     }
     return 180;
   }
-  if (depth < 4 && (st->display == CAPY_DISP_FLEX || st->display == CAPY_DISP_INLINE_FLEX)) {
-    size_t ch = nd->first_child, count = 0u;
+  if (depth < 6 && nd->type == CAPY_DOM_ELEMENT &&
+      strcmp(nd->name, "slot") == 0 && c->shadow_host != CAPY_DOM_NONE) {
+    int matched = 0;
+    int32_t sw = lpx_measure_slot_w(c, idx, max_w, depth, &matched);
+    if (matched) return sw > min_w ? sw : min_w;
+  }
+  sr_node = (nd->type == CAPY_DOM_ELEMENT) ? lpx_find_shadow(c->dom, idx) : CAPY_DOM_NONE;
+  if (depth < 6 && nd->type == CAPY_DOM_ELEMENT &&
+      (sr_node != CAPY_DOM_NONE || nd->first_child != CAPY_DOM_NONE)) {
+    size_t saved_sh = c->shadow_host;
+    size_t ch = (sr_node != CAPY_DOM_NONE) ? c->dom->nodes[sr_node].first_child : nd->first_child;
+    size_t count = 0u;
     int32_t sum = 0, mx = 0;
+    int is_row_flex = (st->display == CAPY_DISP_FLEX || st->display == CAPY_DISP_INLINE_FLEX) &&
+                      (st->flex_dir == CAPY_FLEX_ROW);
+    int is_col_flex = (st->display == CAPY_DISP_FLEX || st->display == CAPY_DISP_INLINE_FLEX) &&
+                      (st->flex_dir == CAPY_FLEX_COLUMN);
+    int32_t line_w = 0, max_line = 0;
+    if (sr_node != CAPY_DOM_NONE) c->shadow_host = idx;
     while (ch != CAPY_DOM_NONE && ch < c->dom->node_count) {
       const struct capy_style_computed *cs = &c->styles->styles[ch];
+      const struct capy_dom_node *cn = &c->dom->nodes[ch];
       if (cs->display != CAPY_DISP_NONE && cs->position != CAPY_POS_ABSOLUTE &&
           cs->position != CAPY_POS_FIXED && !lpx_is_hidden_input(c->dom, ch)) {
-        int32_t cw = lpx_measure_intrinsic_rec(c, ch, max_w, depth + 1) +
+        int32_t cw = lpx_measure_intrinsic_rec(c, ch, max_w, depth + 1,
+                                               !is_row_flex && !is_col_flex && line_w > 0) +
                      cs->margin[1] + cs->margin[3];
-        if (cw > mx) mx = cw;
-        sum += cw;
-        count++;
+        if (cn->type == CAPY_DOM_ELEMENT && strcmp(cn->name, "br") == 0) {
+          if (line_w > max_line) max_line = line_w;
+          line_w = 0;
+        } else if (is_row_flex) {
+          sum += cw;
+          count++;
+        } else if (is_col_flex) {
+          if (cw > mx) mx = cw;
+          count++;
+        } else if (lpx_is_inline_like(c->dom, c->styles, ch)) {
+          line_w += cw;
+          if (line_w > max_line) max_line = line_w;
+        } else {
+          if (line_w > max_line) max_line = line_w;
+          line_w = 0;
+          if (cw > max_line) max_line = cw;
+        }
       }
-      ch = c->dom->nodes[ch].next_sibling;
+      ch = cn->next_sibling;
     }
-    if (count > 0u) {
-      int32_t tot = (st->flex_dir == CAPY_FLEX_ROW)
-                        ? (sum + (int32_t)(count - 1u) * st->gap_x + extra_x)
-                        : (mx + extra_x);
+    c->shadow_host = saved_sh;
+    if (is_row_flex && count > 0u) {
+      int32_t tot = sum + (int32_t)(count - 1u) * st->gap_x + extra_x;
+      if (tot < min_w) tot = min_w;
       if (tot > max_w) tot = max_w;
       return tot > 0 ? tot : 0;
+    }
+    if (is_col_flex && count > 0u) {
+      int32_t tot = mx + extra_x;
+      if (tot < min_w) tot = min_w;
+      if (tot > max_w) tot = max_w;
+      return tot > 0 ? tot : 0;
+    }
+    if (max_line > 0) {
+      int32_t tot = max_line + extra_x;
+      if (tot < min_w) tot = min_w;
+      if (tot > max_w) tot = max_w;
+      return tot;
     }
   }
   {
     char txt[256];
     size_t tl = capy_dom_get_text(c->dom, idx, txt, sizeof(txt));
-    int32_t tw = lpx_measure_words_w(c, txt, tl, st);
+    int32_t tw = lpx_measure_words_w(c, txt, tl, st, keep_lead_sp);
     int32_t tot = tw + extra_x;
+    if (tot < min_w) tot = min_w;
     if (tot > max_w) tot = max_w;
     return tot > 0 ? tot : 0;
   }
 }
 
 int32_t lpx_measure_intrinsic_w(struct lpx_ctx *c, size_t idx, int32_t max_w) {
-  return lpx_measure_intrinsic_rec(c, idx, max_w, 0);
+  return lpx_measure_intrinsic_rec(c, idx, max_w, 0, 0);
 }
