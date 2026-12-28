@@ -4,6 +4,9 @@
  * queue and MSE buffer registry.
  */
 #include "capy_js2_eval_internal.h"
+#include "capy_js2_mod_run.h"
+#include "capy_js2_tokbuf.h"
+#include "capy_js2_bc.h"
 
 #include <string.h>
 
@@ -11,23 +14,20 @@ extern struct j2_fn *j2_parse_fn_pub(struct j2_vm *vm, struct j2_lx *lx, int is_
 extern struct j2_fn *j2_parse_class_pub(struct j2_vm *vm, struct j2_lx *lx, int bind_env);
 
 static void j2_copy_label(char dst[32], const char *src, size_t len) {
-  size_t i;
-  for (i = 0u; i < len && i + 1u < 32u; ++i) dst[i] = src[i];
-  dst[i] = '\0';
+  size_t i; for (i = 0u; i < len && i + 1u < 32u; ++i) dst[i] = src[i]; dst[i] = '\0';
 }
-
-static int j2_label_match(const struct j2_vm *vm, const char *lbl) {
-  if (vm->flow_label[0] == '\0') return 1;
-  return lbl && strcmp(vm->flow_label, lbl) == 0;
-}
+static int j2_label_match(const struct j2_vm *vm, const char *lbl) { return vm->flow_label[0] == '\0' || (lbl && strcmp(vm->flow_label, lbl) == 0); }
 
 void j2_ev_block(struct j2_vm *vm, struct j2_lx *lx, int new_scope) {
   struct j2_env *saved = vm->cur_env;
   if (lx->cur.k != TK_LB) { j2_ev_stmt(vm, lx); return; }
   if (new_scope) vm->cur_env = j2_env_new(vm, saved);
   j2_lx_next(lx);
-  while (lx->cur.k != TK_RB && lx->cur.k != TK_EOF && vm->flow == 0)
+  while (lx->cur.k != TK_RB && lx->cur.k != TK_EOF && vm->flow == 0) {
+    size_t sp = lx->pos, stp = lx->tpos;
     j2_ev_stmt(vm, lx);
+    if (lx->pos == sp && lx->tpos == stp && lx->cur.k != TK_EOF) j2_lx_next(lx);
+  }
   if (lx->cur.k == TK_RB) j2_lx_next(lx);
   else {
     int depth = 1;
@@ -216,7 +216,11 @@ static void ev_for_iter(struct j2_vm *vm, struct j2_lx *lx, const char *vname,
 static void ev_stmt_labeled(struct j2_vm *vm, struct j2_lx *lx, const char *label) {
   if (!j2_charge(vm) || vm->flow != 0) return;
   if (lx->cur.k == TK_SEMI) { j2_lx_next(lx); return; }
-  if (lx->cur.k == TK_LB) { j2_ev_block(vm, lx, 1); return; }
+  if (lx->cur.k == TK_LB) {
+    j2_ev_block(vm, lx, 1);
+    if (vm->flow == 2 && j2_label_match(vm, label)) { vm->flow = 0; vm->flow_label[0] = '\0'; }
+    return;
+  }
   if (j2_tk_kw(&lx->cur, "let")) { j2_lx_next(lx); ev_var_decl(vm, lx, 0); return; }
   if (j2_tk_kw(&lx->cur, "const")) { j2_lx_next(lx); ev_var_decl(vm, lx, 1); return; }
   if (j2_tk_kw(&lx->cur, "var")) { j2_lx_next(lx); ev_var_decl(vm, lx, 0); return; }
@@ -280,7 +284,7 @@ static void ev_stmt_labeled(struct j2_vm *vm, struct j2_lx *lx, const char *labe
       }
       if (had_throw) {
         struct j2_env *se = vm->cur_env;
-        vm->cur_env = j2_env_new(vm, se);
+        vm->has_error = 0; vm->last_error[0] = '\0'; vm->cur_env = j2_env_new(vm, se);
         if (en) j2_env_def(vm, vm->cur_env, en->data, en->len, caught, 0);
         j2_ev_block(vm, lx, 0);
         vm->cur_env = se;
@@ -374,7 +378,7 @@ static void ev_stmt_labeled(struct j2_vm *vm, struct j2_lx *lx, const char *labe
     struct j2_lx clx, ulx, blx, endlx, probe;
     j2_lx_next(lx);
     if (lx->cur.k == TK_LP) j2_lx_next(lx);
-    vm->cur_env = j2_env_new(vm, se);
+    if (!j2_tk_kw(&lx->cur, "var")) vm->cur_env = j2_env_new(vm, se);
     probe = *lx;
     if (j2_tk_kw(&probe.cur, "let") || j2_tk_kw(&probe.cur, "var") || j2_tk_kw(&probe.cur, "const"))
       j2_lx_next(&probe);
@@ -452,11 +456,9 @@ int j2_init(struct j2_vm *vm, struct capy_dom_doc *doc, const char *page_url,
   vm->doc = doc;
   vm->max_steps = J2_MAX_STEPS_DEFAULT;
   vm->prng = 0x5A3C91E7u;
-  vm->vp_w = 1024u;
-  vm->vp_h = 640u;
-  vm->selection_node = CAPY_DOM_NONE;
-  vm->active_edit_node = CAPY_DOM_NONE;
-  vm->edit_text_node = CAPY_DOM_NONE;
+  vm->vp_w = 1024u; vm->vp_h = 640u;
+  vm->selection_node = vm->sel_start_node = vm->sel_end_node = CAPY_DOM_NONE;
+  vm->active_edit_node = vm->edit_text_node = CAPY_DOM_NONE;
   if (page_url) {
     size_t n = j2_cstr_len(page_url);
     if (n >= sizeof(vm->page_url)) n = sizeof(vm->page_url) - 1u;
@@ -466,11 +468,9 @@ int j2_init(struct j2_vm *vm, struct capy_dom_doc *doc, const char *page_url,
   vm->obj_proto = j2_obj_new(vm, NULL);
   vm->global_env = j2_env_new(vm, NULL);
   vm->cur_env = vm->global_env;
-  j2_stdlib_register_globals(vm);
-  j2_dom_init_globals(vm);
-  j2_webapi_init_globals(vm);
-  vm->cur_this = j2_v_obj(vm->window_obj);
-  return 0;
+  j2_stdlib_register_globals(vm); j2_dom_init_globals(vm);
+  j2_webapi_init_globals(vm); j2_stdlib_mirror_window(vm);
+  vm->cur_this = j2_v_obj(vm->window_obj); return 0;
 }
 
 void j2_destroy(struct j2_vm *vm) {
@@ -481,11 +481,16 @@ void j2_destroy(struct j2_vm *vm) {
   sc = vm->scripts;
   while (sc) {
     struct j2_script_chunk *nx = sc->next;
+    if (sc->tb) j2_tokbuf_free(vm, sc->tb);
     j2_raw_free(vm, sc->buf, sc->len + 1u);
     j2_raw_free(vm, sc, sizeof(*sc));
     sc = nx;
   }
   vm->scripts = NULL;
+  j2_bc_free_all(vm);
+  j2_worker_destroy_all(vm);
+  j2_edit_history_destroy(vm);
+  j2_mod_graph_destroy(vm);
   for (i = 0u; i < J2_MSE_MAX_SLOTS; ++i) {
     if (vm->mse_slots[i].bytes)
       j2_raw_free(vm, vm->mse_slots[i].bytes, vm->mse_slots[i].cap);
@@ -502,26 +507,31 @@ void j2_destroy(struct j2_vm *vm) {
   vm->window_obj = NULL; vm->doc_obj = NULL; vm->location_obj = NULL;
   vm->history_obj = NULL; vm->navigator_obj = NULL; vm->console_obj = NULL;
   vm->math_obj = NULL; vm->promise_ns = NULL; vm->date_ns = NULL;
+  vm->str_ns = NULL; vm->in_fetch_poll = 0;
   vm->local_storage = NULL; vm->session_storage = NULL;
   vm->obj_proto = NULL; vm->arr_proto = NULL; vm->str_proto = NULL; vm->fn_proto = NULL;
+  vm->num_proto = NULL; vm->bool_proto = NULL; vm->regex_proto = NULL;
+  vm->obj_ns = NULL; vm->arr_ns = NULL;
   memset(vm->timers, 0, sizeof(vm->timers));
   memset(vm->rafs, 0, sizeof(vm->rafs));
   memset(vm->listeners, 0, sizeof(vm->listeners));
   memset(vm->observers, 0, sizeof(vm->observers));
-  vm->mtask_head = vm->mtask_tail = 0u;
-  j2_gc(vm);
+  vm->shadow_host_count = 0u;
+  memset(vm->shadow_sr_objs, 0, sizeof(vm->shadow_sr_objs));
+  memset(vm->shadow_sr_open, 0, sizeof(vm->shadow_sr_open));
+  vm->mtask_head = vm->mtask_tail = 0u; vm->gc_lock = 0u; j2_gc(vm);
 }
 
 int j2_eval_slice(struct j2_vm *vm, const char *src, size_t len, struct j2_val *out) {
   struct j2_lx lx;
   if (!vm || !src) return -1;
-  memset(&lx, 0, sizeof(lx));
-  lx.s = src; lx.len = len; lx.allow_re = 1;
-  j2_lx_next(&lx);
+  memset(&lx, 0, sizeof(lx)); lx.s = src; lx.len = len; lx.allow_re = 1; j2_lx_next(&lx);
   vm->flow = 0; vm->flow_val = j2_v_undef(); vm->has_error = 0; vm->steps = 0u;
   while (lx.cur.k != TK_EOF && vm->flow == 0) {
+    size_t sp = lx.pos, stp = lx.tpos;
     if (lx.cur.k == TK_SEMI) { j2_lx_next(&lx); continue; }
-    j2_ev_stmt(vm, &lx);
+    vm->gc_lock++; j2_ev_stmt(vm, &lx); vm->gc_lock--; j2_gc_safepoint(vm);
+    if (lx.pos == sp && lx.tpos == stp && lx.cur.k != TK_EOF) j2_lx_next(&lx);
   }
   j2_drain_microtasks(vm);
   if (out) *out = vm->flow_val;
@@ -531,12 +541,35 @@ int j2_eval_slice(struct j2_vm *vm, const char *src, size_t len, struct j2_val *
 int j2_eval(struct j2_vm *vm, const char *src, size_t len, struct j2_val *out) {
   struct j2_script_chunk *sc;
   if (!vm || !src || len == 0u) return 0;
+  j2_gc_safepoint(vm);
   sc = (struct j2_script_chunk *)j2_raw_alloc(vm, sizeof(*sc));
+  if (!sc && vm->gc_lock == 0u) { j2_gc(vm); sc = (struct j2_script_chunk *)j2_raw_alloc(vm, sizeof(*sc)); }
   if (!sc) return -1;
   sc->buf = (char *)j2_raw_alloc(vm, len + 1u);
+  if (!sc->buf && vm->gc_lock == 0u) { j2_gc(vm); sc->buf = (char *)j2_raw_alloc(vm, len + 1u); }
   if (!sc->buf) { j2_raw_free(vm, sc, sizeof(*sc)); return -1; }
-  memcpy(sc->buf, src, len); sc->buf[len] = '\0';
-  sc->len = len; sc->next = vm->scripts; vm->scripts = sc;
+  memcpy(sc->buf, src, len); sc->buf[len] = '\0'; sc->len = len;
+  sc->tb = j2_tokbuf_build(vm, sc->buf, sc->len); sc->next = vm->scripts; vm->scripts = sc;
+  if (sc->tb) {
+    struct j2_lx lx; struct j2_val bc_out = j2_v_undef();
+    if (j2_bc_eval_script(vm, sc, &bc_out)) {
+      vm->flow_val = bc_out; j2_gc_safepoint(vm);
+      if (out) *out = bc_out;
+      return vm->has_error ? -1 : 0;
+    }
+    memset(&lx, 0, sizeof(lx)); lx.s = sc->buf; lx.len = sc->len; lx.allow_re = 1;
+    lx.tb = sc->tb; lx.tpos = 0u; lx.tend = sc->tb->count; j2_lx_next(&lx);
+    vm->flow = 0; vm->flow_val = j2_v_undef(); vm->has_error = 0; vm->steps = 0u;
+    while (lx.cur.k != TK_EOF && vm->flow == 0) {
+      size_t sp = lx.pos, stp = lx.tpos;
+      if (lx.cur.k == TK_SEMI) { j2_lx_next(&lx); continue; }
+      vm->gc_lock++; j2_ev_stmt(vm, &lx); vm->gc_lock--; j2_gc_safepoint(vm);
+      if (lx.pos == sp && lx.tpos == stp && lx.cur.k != TK_EOF) j2_lx_next(&lx);
+    }
+    j2_drain_microtasks(vm);
+    if (out) *out = vm->flow_val;
+    return vm->has_error ? -1 : 0;
+  }
   return j2_eval_slice(vm, sc->buf, sc->len, out);
 }
 
@@ -595,7 +628,22 @@ int j2_run_inline_scripts(struct j2_vm *vm) {
 
 int j2_run_page_scripts(struct j2_vm *vm) {
   if (j2_run_inline_scripts(vm) != 0) return -1;
+  if (vm->hooks.mod_fetch) {
+    if (!vm->mod_graph) {
+      vm->mod_graph = (struct capy_mod_graph *)vm->hooks.alloc(
+          vm->hooks.user_ctx, sizeof(*vm->mod_graph));
+      if (vm->mod_graph) capy_mod_graph_init(vm->mod_graph);
+    }
+    if (vm->mod_graph) {
+      void *mctx = vm->hooks.mod_ctx ? vm->hooks.mod_ctx : vm->hooks.user_ctx;
+      (void)j2_run_page_modules(vm, vm->page_url, vm->hooks.mod_fetch,
+                                vm->hooks.mod_allow_inline, mctx,
+                                vm->mod_graph);
+    }
+  }
+  vm->flow = 0;
   (void)j2_dispatch_simple(vm, "DOMContentLoaded", CAPY_DOM_NONE);
+  vm->flow = 0;
   (void)j2_dispatch_simple(vm, "load", CAPY_DOM_NONE);
   j2_drain_microtasks(vm);
   return 0;
@@ -603,9 +651,17 @@ int j2_run_page_scripts(struct j2_vm *vm) {
 
 int j2_tick(struct j2_vm *vm, uint64_t now_ms) {
   size_t i;
+  uint32_t saved_max, tick_start = vm ? vm->steps : 0u;
   if (!vm) return 0;
   vm->now_ms = now_ms;
-  for (i = 0u; i < 32u; ++i) {
+  vm->steps = 0u;
+  vm->flow = 0;
+  vm->yielded_abort = 0;
+  saved_max = vm->max_steps;
+  if (vm->max_tick_steps > 0u) vm->max_steps = vm->max_tick_steps;
+  (void)tick_start;
+  vm->gc_lock++; j2_worker_pump(vm);
+  for (i = 0u; i < 32u && vm->flow == 0; ++i) {
     if (vm->timers[i].active && now_ms >= vm->timers[i].next_fire_ms) {
       struct j2_val fn = vm->timers[i].fn;
       if (vm->timers[i].repeat) vm->timers[i].next_fire_ms = now_ms + vm->timers[i].interval_ms;
@@ -613,15 +669,49 @@ int j2_tick(struct j2_vm *vm, uint64_t now_ms) {
       (void)j2_call(vm, fn, j2_v_obj(vm->window_obj), NULL, 0u);
     }
   }
-  for (i = 0u; i < 16u; ++i) {
+  for (i = 0u; i < 16u && vm->flow == 0; ++i) {
     if (vm->rafs[i].active) {
       struct j2_val fn = vm->rafs[i].fn, ts = j2_v_num((double)now_ms);
       vm->rafs[i].active = 0;
       (void)j2_call(vm, fn, j2_v_obj(vm->window_obj), &ts, 1u);
     }
   }
-  j2_drain_microtasks(vm);
+  j2_drain_microtasks(vm); vm->gc_lock--; vm->max_steps = saved_max;
   return vm->dom_dirty || vm->canvas_dirty;
+}
+
+int j2_pump_timers_abort(struct j2_vm *vm, uint64_t now_ms) {
+  size_t i;
+  int fired = 0, saved_flow, saved_has_err;
+  uint32_t saved_max, saved_steps;
+  uint64_t saved_now;
+  struct j2_val saved_fv, saved_tv;
+  char saved_err[192];
+  if (!vm || vm->in_fetch_poll) return 0;
+  saved_flow = vm->flow; saved_has_err = vm->has_error;
+  saved_max = vm->max_steps; saved_steps = vm->steps;
+  saved_now = vm->now_ms; saved_fv = vm->flow_val; saved_tv = vm->thrown_val;
+  memcpy(saved_err, vm->last_error, sizeof(saved_err));
+  vm->in_fetch_poll = 1;
+  vm->now_ms = now_ms;
+  vm->max_steps = 8192u;
+  vm->steps = 0u;
+  for (i = 0u; i < 32u; ++i) {
+    if (vm->timers[i].active && !vm->timers[i].repeat &&
+        now_ms >= vm->timers[i].next_fire_ms) {
+      struct j2_val fn = vm->timers[i].fn;
+      vm->timers[i].active = 0;
+      vm->flow = 0;
+      (void)j2_call(vm, fn, j2_v_obj(vm->window_obj), NULL, 0u);
+      fired = 1;
+    }
+  }
+  vm->flow = saved_flow; vm->has_error = saved_has_err;
+  vm->max_steps = saved_max; vm->steps = saved_steps;
+  vm->now_ms = saved_now; vm->flow_val = saved_fv; vm->thrown_val = saved_tv;
+  memcpy(vm->last_error, saved_err, sizeof(saved_err));
+  vm->in_fetch_poll = 0;
+  return fired;
 }
 
 static int j2_fire_event(struct j2_vm *vm, const char *type, size_t target_node,
@@ -671,9 +761,8 @@ static int j2_fire_event(struct j2_vm *vm, const char *type, size_t target_node,
   return fired;
 }
 
-int j2_dispatch_event_obj(struct j2_vm *vm, const char *type,
-                          size_t target_node, struct j2_obj *ev) {
-  return j2_fire_event(vm, type, target_node, ev);
+int j2_dispatch_event_obj(struct j2_vm *vm, const char *type, size_t target_node, struct j2_obj *ev) {
+  int r; vm->gc_lock++; r = j2_fire_event(vm, type, target_node, ev); vm->gc_lock--; return r;
 }
 
 int j2_dispatch_simple(struct j2_vm *vm, const char *type, size_t target_node) {

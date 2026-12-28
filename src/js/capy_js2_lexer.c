@@ -2,6 +2,7 @@
  * CapyJS 2.0: freestanding ES6+ lexer and token-skipping helpers.
  */
 #include "capy_js2_eval_internal.h"
+#include "capy_js2_tokbuf.h"
 
 #include <string.h>
 
@@ -37,6 +38,17 @@ static void lx_skip(struct j2_lx *lx) {
 
 void j2_lx_next(struct j2_lx *lx) {
   char c, c2, c3;
+  if (lx->tb) {
+    if (lx->tpos < lx->tend) {
+      lx->cur = lx->tb->toks[lx->tpos++];
+    } else {
+      lx->cur.k = TK_EOF;
+      lx->cur.len = 0u;
+      lx->cur.flags = NULL;
+      lx->cur.flen = 0u;
+    }
+    return;
+  }
   lx_skip(lx);
   lx->cur.p = lx->s + lx->pos;
   lx->cur.len = 0u;
@@ -71,8 +83,13 @@ void j2_lx_next(struct j2_lx *lx) {
              (lx->s[lx->pos] >= 'a' && lx->s[lx->pos] <= 'f') ||
              (lx->s[lx->pos] >= 'A' && lx->s[lx->pos] <= 'F'))) lx->pos++;
     } else {
-      while (lx->pos < lx->len && ((lx->s[lx->pos] >= '0' && lx->s[lx->pos] <= '9') ||
-             lx->s[lx->pos] == '.' || lx->s[lx->pos] == '_')) lx->pos++;
+      int seen_dot = (c == '.');
+      while (lx->pos < lx->len) {
+        char ch = lx->s[lx->pos];
+        if ((ch >= '0' && ch <= '9') || ch == '_') { lx->pos++; continue; }
+        if (ch == '.' && !seen_dot) { seen_dot = 1; lx->pos++; continue; }
+        break;
+      }
       if (lx->pos < lx->len && (lx->s[lx->pos] == 'e' || lx->s[lx->pos] == 'E')) {
         lx->pos++;
         if (lx->pos < lx->len && (lx->s[lx->pos] == '+' || lx->s[lx->pos] == '-')) lx->pos++;
@@ -226,6 +243,14 @@ struct j2_str *j2_unescape_str(struct j2_vm *vm, const char *s, size_t len) {
 
 void j2_lx_skip_balanced(struct j2_lx *lx, enum j2_tk open, enum j2_tk close) {
   int d = 1;
+  if (lx->tb && lx->cur.k == open && lx->tpos > 0u) {
+    uint32_t m = lx->tb->match[lx->tpos - 1u];
+    if (m != UINT32_MAX && (size_t)m < lx->tend) {
+      lx->tpos = (size_t)m + 1u;
+      j2_lx_next(lx);
+      return;
+    }
+  }
   j2_lx_next(lx);
   while (lx->cur.k != TK_EOF && d > 0) {
     if (lx->cur.k == open) d++;
@@ -235,9 +260,60 @@ void j2_lx_skip_balanced(struct j2_lx *lx, enum j2_tk open, enum j2_tk close) {
   if (lx->cur.k == close) j2_lx_next(lx);
 }
 
-void j2_lx_skip_stmt(struct j2_lx *lx) {
+static void lx_skip_stmt_d(struct j2_lx *lx, int depth) {
   int p = 0, k = 0;
+  if (depth > 64 || lx->cur.k == TK_EOF) return;
   if (lx->cur.k == TK_LB) { j2_lx_skip_balanced(lx, TK_LB, TK_RB); return; }
+  if (lx->cur.k == TK_SEMI) { j2_lx_next(lx); return; }
+  if (j2_tk_kw(&lx->cur, "if")) {
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_LP) j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+    lx_skip_stmt_d(lx, depth + 1);
+    if (j2_tk_kw(&lx->cur, "else")) { j2_lx_next(lx); lx_skip_stmt_d(lx, depth + 1); }
+    return;
+  }
+  if (j2_tk_kw(&lx->cur, "try")) {
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_LB) j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+    if (j2_tk_kw(&lx->cur, "catch")) {
+      j2_lx_next(lx);
+      if (lx->cur.k == TK_LP) j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+      if (lx->cur.k == TK_LB) j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+    }
+    if (j2_tk_kw(&lx->cur, "finally")) {
+      j2_lx_next(lx);
+      if (lx->cur.k == TK_LB) j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+    }
+    return;
+  }
+  if (j2_tk_kw(&lx->cur, "while") || j2_tk_kw(&lx->cur, "for") || j2_tk_kw(&lx->cur, "with")) {
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_LP) j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+    lx_skip_stmt_d(lx, depth + 1);
+    return;
+  }
+  if (j2_tk_kw(&lx->cur, "do")) {
+    j2_lx_next(lx);
+    lx_skip_stmt_d(lx, depth + 1);
+    if (j2_tk_kw(&lx->cur, "while")) {
+      j2_lx_next(lx);
+      if (lx->cur.k == TK_LP) j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+      if (lx->cur.k == TK_SEMI) j2_lx_next(lx);
+    }
+    return;
+  }
+  if (j2_tk_kw(&lx->cur, "switch")) {
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_LP) j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+    if (lx->cur.k == TK_LB) j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+    return;
+  }
+  if (lx->cur.k == TK_ID) {
+    struct j2_lx sv = *lx;
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_COLON) { j2_lx_next(lx); lx_skip_stmt_d(lx, depth + 1); return; }
+    *lx = sv;
+  }
   while (lx->cur.k != TK_EOF) {
     if (lx->cur.k == TK_LP) p++;
     else if (lx->cur.k == TK_RP && p > 0) p--;
@@ -254,4 +330,148 @@ void j2_lx_skip_stmt(struct j2_lx *lx) {
     }
     j2_lx_next(lx);
   }
+}
+
+void j2_lx_skip_stmt(struct j2_lx *lx) {
+  lx_skip_stmt_d(lx, 0);
+}
+
+static int lx_skip_op_prec(const struct j2_tok *t) {
+  switch (t->k) {
+  case TK_POW: return 13;
+  case TK_STAR: case TK_SLASH: case TK_MOD: return 12;
+  case TK_PLUS: case TK_MINUS: return 11;
+  case TK_SHL: case TK_SHR: case TK_USHR: return 10;
+  case TK_LT: case TK_LE: case TK_GT: case TK_GE: return 9;
+  case TK_EE: case TK_EEE: case TK_NE: case TK_NEE: return 8;
+  case TK_AMP: return 7;
+  case TK_CARET: return 6;
+  case TK_PIPE: return 5;
+  case TK_AND: return 4;
+  case TK_OR: case TK_NULLISH: return 3;
+  case TK_ID:
+    if (j2_tk_kw(t, "instanceof") || j2_tk_kw(t, "in")) return 9;
+    return -1;
+  default: return -1;
+  }
+}
+
+static int lx_skip_is_assign(enum j2_tk k) {
+  return k == TK_EQ || k == TK_PEQ || k == TK_MEQ || k == TK_SEQ ||
+         k == TK_DEQ || k == TK_CEQ || k == TK_AND_EQ || k == TK_OR_EQ ||
+         k == TK_NULL_EQ;
+}
+
+static void lx_skip_expr_d(struct j2_lx *lx, int min_prec, int depth);
+
+static void lx_skip_arrow_body(struct j2_lx *lx, int depth) {
+  j2_lx_next(lx); /* consume '=>' */
+  if (lx->cur.k == TK_LB) j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+  else lx_skip_expr_d(lx, 2, depth + 1);
+}
+
+static void lx_skip_fn_expr(struct j2_lx *lx, int depth) {
+  (void)depth;
+  j2_lx_next(lx); /* consume 'function' */
+  if (lx->cur.k == TK_STAR) j2_lx_next(lx);
+  if (lx->cur.k == TK_ID) j2_lx_next(lx);
+  if (lx->cur.k == TK_LP) j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+  if (lx->cur.k == TK_LB) j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+}
+
+static void lx_skip_unary_postfix(struct j2_lx *lx, int depth) {
+  if (depth > 64 || lx->cur.k == TK_EOF) return;
+  while (lx->cur.k == TK_BANG || lx->cur.k == TK_MINUS ||
+         lx->cur.k == TK_PLUS || lx->cur.k == TK_TILDE ||
+         lx->cur.k == TK_PP || lx->cur.k == TK_MM || lx->cur.k == TK_ELLIP ||
+         j2_tk_kw(&lx->cur, "delete") || j2_tk_kw(&lx->cur, "typeof") ||
+         j2_tk_kw(&lx->cur, "void") || j2_tk_kw(&lx->cur, "await") ||
+         j2_tk_kw(&lx->cur, "new")) {
+    j2_lx_next(lx);
+  }
+  if (j2_tk_kw(&lx->cur, "async")) {
+    j2_lx_next(lx);
+    if (j2_tk_kw(&lx->cur, "function")) {
+      lx_skip_fn_expr(lx, depth + 1);
+    } else if (lx->cur.k == TK_LP) {
+      j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+      if (lx->cur.k == TK_ARROW) { lx_skip_arrow_body(lx, depth); return; }
+    } else if (lx->cur.k == TK_ID) {
+      j2_lx_next(lx);
+      if (lx->cur.k == TK_ARROW) { lx_skip_arrow_body(lx, depth); return; }
+    }
+  } else if (j2_tk_kw(&lx->cur, "function")) {
+    lx_skip_fn_expr(lx, depth + 1);
+  } else if (j2_tk_kw(&lx->cur, "class")) {
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_ID) j2_lx_next(lx);
+    if (j2_tk_kw(&lx->cur, "extends")) {
+      j2_lx_next(lx);
+      lx_skip_expr_d(lx, 14, depth + 1);
+    }
+    if (lx->cur.k == TK_LB) j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+  } else if (lx->cur.k == TK_LP) {
+    j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+    if (lx->cur.k == TK_ARROW) { lx_skip_arrow_body(lx, depth); return; }
+  } else if (lx->cur.k == TK_LK) {
+    j2_lx_skip_balanced(lx, TK_LK, TK_RK);
+  } else if (lx->cur.k == TK_LB) {
+    j2_lx_skip_balanced(lx, TK_LB, TK_RB);
+  } else if (lx->cur.k == TK_ID) {
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_ARROW) { lx_skip_arrow_body(lx, depth); return; }
+  } else if (lx->cur.k == TK_NUM || lx->cur.k == TK_STR ||
+             lx->cur.k == TK_RE || lx->cur.k == TK_TMPL) {
+    j2_lx_next(lx);
+  } else {
+    return;
+  }
+  while (lx->cur.k != TK_EOF) {
+    if (lx->cur.k == TK_DOT || lx->cur.k == TK_OPTCH) {
+      j2_lx_next(lx);
+      if (lx->cur.k == TK_LK) j2_lx_skip_balanced(lx, TK_LK, TK_RK);
+      else if (lx->cur.k == TK_LP) j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+      else if (lx->cur.k == TK_ID) j2_lx_next(lx);
+    } else if (lx->cur.k == TK_LK) {
+      j2_lx_skip_balanced(lx, TK_LK, TK_RK);
+    } else if (lx->cur.k == TK_LP) {
+      j2_lx_skip_balanced(lx, TK_LP, TK_RP);
+    } else if (lx->cur.k == TK_PP || lx->cur.k == TK_MM) {
+      j2_lx_next(lx);
+    } else {
+      break;
+    }
+  }
+}
+
+static void lx_skip_expr_d(struct j2_lx *lx, int min_prec, int depth) {
+  if (!lx || depth > 64 || lx->cur.k == TK_EOF) return;
+  lx_skip_unary_postfix(lx, depth);
+  if (min_prec <= 2 && lx_skip_is_assign(lx->cur.k)) {
+    j2_lx_next(lx);
+    lx_skip_expr_d(lx, 2, depth + 1);
+    return;
+  }
+  while (lx->cur.k != TK_EOF) {
+    int prec = lx_skip_op_prec(&lx->cur);
+    enum j2_tk op;
+    if (prec < min_prec) break;
+    op = lx->cur.k;
+    j2_lx_next(lx);
+    lx_skip_expr_d(lx, op == TK_POW ? prec : prec + 1, depth + 1);
+  }
+  if (min_prec <= 2 && lx->cur.k == TK_Q) {
+    j2_lx_next(lx);
+    lx_skip_expr_d(lx, 2, depth + 1);
+    if (lx->cur.k == TK_COLON) j2_lx_next(lx);
+    lx_skip_expr_d(lx, 2, depth + 1);
+  }
+  while (min_prec == 0 && lx->cur.k == TK_COMMA) {
+    j2_lx_next(lx);
+    lx_skip_expr_d(lx, 2, depth + 1);
+  }
+}
+
+void j2_lx_skip_expr(struct j2_lx *lx, int min_prec) {
+  lx_skip_expr_d(lx, min_prec, 0);
 }

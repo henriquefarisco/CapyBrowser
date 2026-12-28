@@ -1,8 +1,8 @@
 # CapyBrowser
 
-Version: 0.8.2
+Version: 0.8.3
 
-> **Status:** `0.8.2-alpha` (abaixo da `1.0` — em desenvolvimento ativo na Etapa 16B).
+> **Status:** `0.8.3-alpha` (abaixo da `1.0` — em desenvolvimento ativo na Etapa 16B).
 
 ---
 

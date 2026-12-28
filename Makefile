@@ -8,17 +8,17 @@ SRC := src/codecs/bmp_decode.c
 URL_SRC := src/url/url_parse.c src/url/url_normalize.c src/url/origin.c
 TEXT_SRC := src/text/html_entities.c src/text/html_tokenizer.c src/text/text_emit.c src/text/text_shape.c
 IMAGE_SRC := src/codec/image_adapter.c
-HTML_SRC := src/html/dom.c src/html/html_parse.c
+HTML_SRC := src/html/dom.c src/html/html_parse.c src/html/html_parse_stream.c
 CSS_SRC := src/css/css_parse.c
 CASCADE_SRC := src/css/cascade.c
 LAYOUT_SRC := src/layout/layout.c
-STYLE_SRC := src/css/css_style.c src/css/css_style_apply.c src/css/css_style_match.c src/layout/layout_px.c src/layout/layout_px_inline.c
+STYLE_SRC := src/css/css_style.c src/css/css_style_at.c src/css/css_style_apply.c src/css/css_style_match.c src/layout/layout_px.c src/layout/layout_px_inline.c src/layout/layout_px_extra.c
 DL_SRC := src/displaylist/display_list.c
 DOWNLOAD_SRC := src/download/download.c
 SESSION_SRC := src/session/session.c
 FORMS_SRC := src/forms/forms.c
 JS_SRC := src/js/capy_js_lexer.c src/js/capy_js_vm.c src/js/capy_js_builtins.c src/js/capy_js_canvas.c src/js/capy_js_canvas2d.c src/js/capy_js_bridge.c src/js/capy_js_expr.c src/js/capy_js_eval.c src/js/capy_js_runtime.c
-JS2_SRC := src/js/capy_js2_heap.c src/js/capy_js2_env.c src/js/capy_js2_regex.c src/js/capy_js2_stdlib.c src/js/capy_js2_stdlib_extra.c src/js/capy_js2_dom.c src/js/capy_js2_dom_call.c src/js/capy_js2_ce_shadow.c src/js/capy_js2_worker.c src/js/capy_js2_webapi.c src/js/capy_js2_modules.c src/js/capy_js2_mod_run.c src/js/capy_js2_lexer.c src/js/capy_js2_eval.c src/js/capy_js2_eval_fn.c src/js/capy_js2_stmt.c
+JS2_SRC := src/js/capy_js2_heap.c src/js/capy_js2_env.c src/js/capy_js2_regex.c src/js/capy_js2_stdlib.c src/js/capy_js2_stdlib_extra.c src/js/capy_js2_stdlib_es.c src/js/capy_js2_dom.c src/js/capy_js2_dom_call.c src/js/capy_js2_edit.c src/js/capy_js2_ce_shadow.c src/js/capy_js2_worker.c src/js/capy_js2_webapi.c src/js/capy_js2_modules.c src/js/capy_js2_mod_run.c src/js/capy_js2_tokbuf.c src/js/capy_js2_bc_emit.c src/js/capy_js2_bc_ext.c src/js/capy_js2_bc_stmt.c src/js/capy_js2_bc_run.c src/js/capy_js2_lexer.c src/js/capy_js2_eval.c src/js/capy_js2_eval_fn.c src/js/capy_js2_stmt.c
 PAGE_SRC := src/page/page_render.c
 # HTML parser reuses the C2 tokenizer + entity decoder.
 HTML_DEPS := src/text/html_entities.c src/text/html_tokenizer.c
@@ -94,7 +94,7 @@ REMOTE_REPOSITORY ?= henriquefarisco/CapyBrowser
 REMOTE_TAG ?= v$(VERSION_STR)
 MODULES_INDEX_URL ?=
 
-.PHONY: all clean lint lint-extra security security-extra test test-url test-text test-text-shape test-image test-html test-p07-html5 test-harness capybrowse capybrowse-net test-net test-host test-css test-cascade test-layout test-style test-displaylist test-js test-js-v2 test-interactive test-page test-download test-session test-forms validate version-check package package-clean release-check release-check-remote
+.PHONY: all clean lint lint-extra security security-extra test test-url test-text test-text-shape test-image test-html test-p07-html5 test-p07-stream-aa test-wave6-js-shadow test-js2-bytecode test-harness capybrowse capybrowse-net test-net test-host test-css test-cascade test-layout test-style test-displaylist test-js test-js-v2 test-interactive test-page test-download test-session test-forms validate version-check package package-clean release-check release-check-remote
 
 all: test test-url test-text test-text-shape test-image test-html test-p07-html5 test-harness capybrowse test-host test-css test-cascade test-layout test-style test-displaylist test-js test-js-v2 test-interactive test-page test-download test-session test-forms
 
@@ -246,7 +246,16 @@ security: security-extra
 version-check:
 	$(PYTHON) tools/release_gate.py metadata --root .
 
-validate: lint security test test-url test-text test-text-shape test-image test-html test-p07-html5 test-p15-modules test-p15-mod-run test-p15-worker test-harness capybrowse test-host test-css test-cascade test-layout test-style test-displaylist test-js test-js-v2 test-interactive test-page test-download test-session test-forms version-check
+validate: lint security test test-url test-text test-text-shape test-image test-html test-p07-html5 test-p07-stream-aa test-p08-p09-css3 test-p15-modules test-p15-mod-run test-p15-worker test-p15-p17-js2 test-wave2-parity test-wave6-js-shadow test-js2-bytecode test-harness capybrowse test-host test-css test-cascade test-layout test-style test-displaylist test-js test-js-v2 test-interactive test-page test-download test-session test-forms version-check
+
+test-p07-stream-aa: $(BUILD_DIR)/test_p07_stream_aa ; $(BUILD_DIR)/test_p07_stream_aa
+$(BUILD_DIR)/test_p07_stream_aa: $(HTML_SRC) $(HTML_DEPS) tests/test_p07_stream_aa.c src/html/dom.h src/html/html_parse_stream.h src/text/html_tokenizer.h src/text/html_entities.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/html -Isrc/text -Isrc/url $(HTML_SRC) $(HTML_DEPS) tests/test_p07_stream_aa.c $(LDFLAGS) -o $@ && chmod 755 $@
+
+test-p08-p09-css3: $(BUILD_DIR)/test_p08_p09_css3 ; $(BUILD_DIR)/test_p08_p09_css3
+$(BUILD_DIR)/test_p08_p09_css3: $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_p08_p09_css3.c src/css/css_style.h src/layout/layout_px.h src/html/dom.h src/url/url_parse.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_p08_p09_css3.c $(LDFLAGS) -o $@ && chmod 755 $@
+
+test-p15-p17-js2: $(BUILD_DIR)/test_p15_p17_js2 ; $(BUILD_DIR)/test_p15_p17_js2
+$(BUILD_DIR)/test_p15_p17_js2: $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_p15_p17_js2.c src/js/capy_js2.h src/css/css_style.h src/html/dom.h | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_p15_p17_js2.c $(LDFLAGS) -o $@ && chmod 755 $@
 
 test-p15-modules: $(BUILD_DIR)/test_p15_modules ; $(BUILD_DIR)/test_p15_modules
 $(BUILD_DIR)/test_p15_modules: src/js/capy_js2_modules.c src/js/capy_js2_modules.h tests/test_p15_modules.c | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js src/js/capy_js2_modules.c tests/test_p15_modules.c $(LDFLAGS) -o $@ && chmod 755 $@
@@ -256,6 +265,15 @@ $(BUILD_DIR)/test_p15_mod_run: $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HT
 
 test-p15-worker: $(BUILD_DIR)/test_p15_worker ; $(BUILD_DIR)/test_p15_worker
 $(BUILD_DIR)/test_p15_worker: $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_p15_worker.c | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_p15_worker.c $(LDFLAGS) -o $@ && chmod 755 $@
+
+test-wave2-parity: $(BUILD_DIR)/test_wave2_parity ; $(BUILD_DIR)/test_wave2_parity
+$(BUILD_DIR)/test_wave2_parity: $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_wave2_parity.c | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_wave2_parity.c $(LDFLAGS) -o $@ && chmod 755 $@
+
+test-wave6-js-shadow: $(BUILD_DIR)/test_wave6_js_shadow ; $(BUILD_DIR)/test_wave6_js_shadow
+$(BUILD_DIR)/test_wave6_js_shadow: $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_wave6_js_shadow.c | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_wave6_js_shadow.c $(LDFLAGS) -o $@ && chmod 755 $@
+
+test-js2-bytecode: $(BUILD_DIR)/test_js2_bytecode ; $(BUILD_DIR)/test_js2_bytecode
+$(BUILD_DIR)/test_js2_bytecode: $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js2_bytecode.c | $(BUILD_DIR) ; $(CC) $(CPPFLAGS) $(CFLAGS) -Isrc/js -Isrc/css -Isrc/layout -Isrc/displaylist -Isrc/html -Isrc/text -Isrc/url $(JS2_SRC) $(JS_SRC) $(STYLE_SRC) $(URL_SRC) $(HTML_SRC) $(HTML_DEPS) tests/test_js2_bytecode.c $(LDFLAGS) -o $@ && chmod 755 $@
 
 # package: build the artefact + manifest the in-tree CapyOS adapter
 # consumes (see CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md).

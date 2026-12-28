@@ -25,6 +25,7 @@ static void j2_env_grow(struct j2_vm *vm, struct j2_env *e) {
     }
   }
   j2_raw_free(vm, e->slots, e->cap * sizeof(*e->slots));
+  vm->gc_bytes += (ncap - e->cap) * sizeof(*ns);
   e->slots = ns;
   e->cap = ncap;
 }
@@ -32,14 +33,16 @@ static void j2_env_grow(struct j2_vm *vm, struct j2_env *e) {
 void j2_env_def(struct j2_vm *vm, struct j2_env *env, const char *name,
                 size_t nlen, struct j2_val v, int is_const) {
   size_t slot, i;
-  if (!env || !env->slots) return;
+  if (!env || !env->slots || env->cap == 0u) return;
   if ((env->count + 1u) * 4u >= env->cap * 3u) j2_env_grow(vm, env);
   slot = j2_hash(name, nlen) & (env->cap - 1u);
   for (i = 0u; i < env->cap; ++i) {
     size_t idx = (slot + i) & (env->cap - 1u);
     if (!env->slots[idx].used) {
+      struct j2_str *ns = j2_str_new(vm, name, nlen);
+      if (!ns) return;
       env->slots[idx].used = 1u;
-      env->slots[idx].name = j2_str_new(vm, name, nlen);
+      env->slots[idx].name = ns;
       env->slots[idx].val = v;
       env->slots[idx].is_const = (uint8_t)(is_const ? 1 : 0);
       env->count++;
@@ -58,7 +61,9 @@ int j2_env_assign(struct j2_vm *vm, struct j2_env *env, const char *name,
                   size_t nlen, struct j2_val v) {
   struct j2_env *e = env;
   while (e) {
-    size_t slot = j2_hash(name, nlen) & (e->cap - 1u), i;
+    size_t slot, i;
+    if (!e->slots || e->cap == 0u) { e = e->parent; continue; }
+    slot = j2_hash(name, nlen) & (e->cap - 1u);
     for (i = 0u; i < e->cap; ++i) {
       size_t idx = (slot + i) & (e->cap - 1u);
       if (!e->slots[idx].used) break;
@@ -81,7 +86,9 @@ int j2_env_get(struct j2_env *env, const char *name, size_t nlen,
                struct j2_val *out) {
   struct j2_env *e = env;
   while (e) {
-    size_t slot = j2_hash(name, nlen) & (e->cap - 1u), i;
+    size_t slot, i;
+    if (!e->slots || e->cap == 0u) { e = e->parent; continue; }
+    slot = j2_hash(name, nlen) & (e->cap - 1u);
     for (i = 0u; i < e->cap; ++i) {
       size_t idx = (slot + i) & (e->cap - 1u);
       if (!e->slots[idx].used) break;

@@ -28,4 +28,32 @@ uint16_t capy_cs_intern_bg_url(struct capy_style_tree *tree, const char *u,
 int capy_cs_extract_url(const char *val, size_t vlen, const char **out_p,
                         size_t *out_len);
 
+/* css_style_at.c: @import, @keyframes, transform, filter, animation, content. */
+int capy_cs_eval_media(const struct capy_style_sheet *sh, const char *q,
+                       size_t qlen);
+void capy_cs_handle_import(struct capy_style_sheet *sh, const char *query,
+                           size_t qlen, const char *base_url,
+                           capy_style_import_fn import_fn, void *import_ctx);
+void capy_cs_parse_keyframes(struct capy_style_sheet *sh, const char *name,
+                             size_t nlen, const char *body, size_t blen);
+void capy_cs_parse_transform(const char *val, size_t vlen,
+                             struct capy_style_computed *st);
+void capy_cs_parse_filter(const char *val, size_t vlen,
+                          struct capy_style_computed *st);
+void capy_cs_parse_animation(const char *prop, size_t plen, const char *val,
+                             size_t vlen, struct capy_style_computed *st);
+int capy_cs_eval_content(const struct capy_dom_doc *dom,
+                         const struct capy_dom_node *nd,
+                         const char *val, size_t vlen,
+                         char *out, size_t cap, size_t *out_len);
+void capy_cs_apply_decl_basic(const struct capy_style_sheet *sh,
+                              struct capy_style_tree *tree,
+                              struct capy_style_computed *st,
+                              const char *prop, size_t plen,
+                              const char *raw_val, size_t rlen,
+                              uint32_t vp_w, uint32_t vp_h);
+size_t capy_cs_parse_decls_pub(struct capy_style_sheet *sh, const char *s,
+                               size_t len, size_t p, size_t *out_start,
+                               size_t *out_count);
+
 #endif /* CAPY_CSS_STYLE_INT_H */

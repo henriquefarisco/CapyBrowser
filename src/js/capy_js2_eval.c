@@ -3,16 +3,26 @@
  * arrows, templates, optional chaining, nullish coalescing and delete.
  */
 #include "capy_js2_eval_int.h"
+#include "capy_js2_tokbuf.h"
+#include "capy_js2_bc.h"
 
 #include <string.h>
 
 int j2_charge(struct j2_vm *vm) {
-  if (++vm->steps > vm->max_steps) {
-    j2_throw_err(vm, "RangeError", "Execution step budget exceeded");
+  uint32_t yi = vm->yield_interval ? vm->yield_interval : 16384u;
+  vm->total_steps++;
+  if (vm->yielded_abort || ++vm->steps > vm->max_steps) {
+    j2_throw_err(vm, "RangeError", vm->yielded_abort ? "Execution aborted" : "Execution step budget exceeded");
     return 0;
   }
-  if ((vm->steps & 0x3FFFu) == 0u && vm->hooks.yield)
+  if ((vm->total_steps % yi) == 0u && vm->hooks.yield) {
+    vm->yield_count++;
     vm->hooks.yield(vm->hooks.user_ctx);
+    if (vm->yielded_abort) {
+      j2_throw_err(vm, "RangeError", "Execution aborted");
+      return 0;
+    }
+  }
   return 1;
 }
 
@@ -38,7 +48,7 @@ struct j2_val j2_get_prop(struct j2_vm *vm, struct j2_val obj, const char *k,
     if (j2_mem_eq_ci(k, klen, "length")) return j2_v_num((double)s->len);
     if (j2_parse_num(k, klen, &di) && di >= 0.0 && (size_t)di < s->len)
       return j2_v_str(j2_str_new(vm, &s->data[(size_t)di], 1u));
-    return j2_v_undef();
+    return j2_stdlib_es_get_prop(vm, obj, k, klen);
   }
   if (obj.kind == J2_ARR) {
     struct j2_arr *a = (struct j2_arr *)obj.u.ptr;
@@ -46,7 +56,7 @@ struct j2_val j2_get_prop(struct j2_vm *vm, struct j2_val obj, const char *k,
     if (j2_mem_eq_ci(k, klen, "length")) return j2_v_num((double)a->len);
     if (j2_parse_num(k, klen, &di) && di >= 0.0 && j2_floor(di) == di)
       return j2_arr_get(a, (size_t)di);
-    return j2_v_undef();
+    return j2_stdlib_es_get_prop(vm, obj, k, klen);
   }
   if (obj.kind == J2_TYPED) {
     struct j2_typed *t = (struct j2_typed *)obj.u.ptr;
@@ -54,6 +64,12 @@ struct j2_val j2_get_prop(struct j2_vm *vm, struct j2_val obj, const char *k,
     if (j2_mem_eq_ci(k, klen, "length")) return j2_v_num((double)t->len);
     if (j2_mem_eq_ci(k, klen, "bytelength"))
       return j2_v_num((double)(t->len * (t->elem_kind == 5 ? 4u : (size_t)t->elem_kind)));
+    if (j2_mem_eq_ci(k, klen, "buffer")) {
+      struct j2_obj *ab = j2_obj_new(vm, NULL);
+      ab->is_arraybuf = 1u; ab->backing = t;
+      j2_obj_set_c(vm, ab, "byteLength", j2_v_num((double)(t->len * (t->elem_kind == 5 ? 4u : (size_t)t->elem_kind))));
+      return j2_v_obj(ab);
+    }
     if (j2_parse_num(k, klen, &di) && di >= 0.0 && (size_t)di < t->len)
       return j2_v_num(j2_typed_get(t, (size_t)di));
     return j2_v_undef();
@@ -67,14 +83,15 @@ struct j2_val j2_get_prop(struct j2_vm *vm, struct j2_val obj, const char *k,
     if (j2_mem_eq_ci(k, klen, "prototype") && f->prototype) return j2_v_obj(f->prototype);
     if (j2_mem_eq_ci(k, klen, "name") && f->name) return j2_v_str(f->name);
     if (j2_mem_eq_ci(k, klen, "length")) return j2_v_num((double)f->param_count);
-    if (f->static_obj) return j2_obj_get(vm, f->static_obj, k, klen);
-    return j2_v_undef();
+    if (f->static_obj) { struct j2_val sv = j2_obj_get(vm, f->static_obj, k, klen); if (sv.kind != J2_UNDEF) return sv; }
+    return j2_stdlib_es_get_prop(vm, obj, k, klen);
   }
   if (obj.kind == J2_NATFN) {
     struct j2_obj *ns = NULL;
     if (obj.u.nat.id == J2N_PROMISE_CTOR) ns = vm->promise_ns;
     else if (obj.u.nat.id == J2N_DATE_CTOR) ns = vm->date_ns;
-    if (ns) return j2_obj_get(vm, ns, k, klen);
+    else if (obj.u.nat.id == J2N_STRING) ns = vm->str_ns;
+    if (ns) { struct j2_val nv = j2_obj_get(vm, ns, k, klen); if (nv.kind != J2_UNDEF) return nv; }
     if (obj.u.nat.id == J2N_URL_CTOR) {
       if (j2_mem_eq_ci(k, klen, "createobjecturl"))
         return j2_v_nat(J2N_URL_CREATE_OBJ, 0u, 0u);
@@ -88,7 +105,7 @@ struct j2_val j2_get_prop(struct j2_vm *vm, struct j2_val obj, const char *k,
       if (j2_mem_eq_ci(k, klen, "iterator")) { s.u.dom_node = 1u; return s; }
       if (j2_mem_eq_ci(k, klen, "tostringtag")) { s.u.dom_node = 2u; return s; }
     }
-    return j2_v_undef();
+    return j2_stdlib_es_get_prop(vm, obj, k, klen);
   }
   if (obj.kind == J2_OBJ) {
     struct j2_obj *o = (struct j2_obj *)obj.u.ptr;
@@ -96,9 +113,10 @@ struct j2_val j2_get_prop(struct j2_vm *vm, struct j2_val obj, const char *k,
     if (wv.kind != J2_UNDEF) return wv;
     wv = j2_dom_get_prop(vm, o, k, klen);
     if (wv.kind != J2_UNDEF) return wv;
-    return j2_obj_get(vm, o, k, klen);
+    wv = j2_obj_get(vm, o, k, klen);
+    return wv.kind != J2_UNDEF ? wv : j2_stdlib_es_get_prop(vm, obj, k, klen);
   }
-  return j2_v_undef();
+  return j2_stdlib_es_get_prop(vm, obj, k, klen);
 }
 
 void j2_set_prop(struct j2_vm *vm, struct j2_val obj, const char *k,
@@ -148,9 +166,9 @@ struct j2_val j2_call_method(struct j2_vm *vm, struct j2_val obj,
       return r;
   }
   if (obj.kind == J2_STR) return j2_stdlib_call_str(vm, (struct j2_str *)obj.u.ptr, k, klen, args, argc);
+  if (obj.kind == J2_NUM) return j2_stdlib_call_num(vm, obj.u.n, k, klen, args, argc);
   if (obj.kind == J2_REGEX) return j2_stdlib_call_re(vm, (struct j2_regex *)obj.u.ptr, k, klen, args, argc);
-  if (obj.kind == J2_MAP || obj.kind == J2_SET)
-    return j2_stdlib_call_map(vm, (struct j2_map *)obj.u.ptr, k, klen, args, argc);
+  if (obj.kind == J2_MAP || obj.kind == J2_SET) return j2_stdlib_call_map(vm, (struct j2_map *)obj.u.ptr, k, klen, args, argc);
   if (obj.kind == J2_PROMISE)
     return j2_stdlib_call_promise(vm, (struct j2_promise *)obj.u.ptr, k, klen, args, argc);
   if (obj.kind == J2_TYPED)
@@ -178,12 +196,18 @@ struct j2_val j2_call_method(struct j2_vm *vm, struct j2_val obj,
       }
       return j2_v_fn(bf);
     }
+    {
+      struct j2_fn *f = (struct j2_fn *)obj.u.ptr; struct j2_val sm;
+      if (f->static_obj && j2_obj_get_raw(f->static_obj, k, klen, &sm, NULL) && (sm.kind == J2_FN || sm.kind == J2_NATFN))
+        return j2_call(vm, sm, obj, args, argc);
+    }
   }
   if (obj.kind == J2_NATFN) {
     struct j2_obj *ns = NULL;
     struct j2_val own;
     if (obj.u.nat.id == J2N_PROMISE_CTOR) ns = vm->promise_ns;
     else if (obj.u.nat.id == J2N_DATE_CTOR) ns = vm->date_ns;
+    else if (obj.u.nat.id == J2N_STRING) ns = vm->str_ns;
     if (ns && j2_obj_get_raw(ns, k, klen, &own, NULL) &&
         (own.kind == J2_FN || own.kind == J2_NATFN))
       return j2_call(vm, own, obj, args, argc);
@@ -193,7 +217,8 @@ struct j2_val j2_call_method(struct j2_vm *vm, struct j2_val obj,
       return j2_webapi_call_nat(vm, J2N_URL_REVOKE_OBJ, 0u, 0u, args, argc);
     if (obj.u.nat.id == J2N_MEDIA_SOURCE_CTOR && j2_mem_eq_ci(k, klen, "istypesupported"))
       return j2_webapi_call_nat(vm, J2N_MS_IS_SUPPORTED, 0u, 0u, args, argc);
-    return j2_v_undef();
+    { int h = 0; struct j2_val r = j2_stdlib_es_call_method(vm, obj, k, klen, args, argc, &h); if (h) return r; }
+    return j2_stdlib_es_get_prop(vm, obj, k, klen);
   }
   if (obj.kind == J2_OBJ) {
     struct j2_obj *o = (struct j2_obj *)obj.u.ptr;
@@ -207,16 +232,17 @@ struct j2_val j2_call_method(struct j2_vm *vm, struct j2_val obj,
     if (own.kind != J2_UNDEF) return own;
     return j2_stdlib_call_obj(vm, o, k, klen, args, argc);
   }
+  { int h = 0; struct j2_val r = j2_stdlib_es_call_method(vm, obj, k, klen, args, argc, &h); if (h) return r; }
   return j2_v_undef();
 }
 
-struct j2_val j2_call(struct j2_vm *vm, struct j2_val fn, struct j2_val this_v,
-                      const struct j2_val *args, size_t argc) {
+static struct j2_val j2_call_in(struct j2_vm *vm, struct j2_val fn, struct j2_val this_v, const struct j2_val *args, size_t argc) {
   if (vm->depth >= J2_MAX_CALL_DEPTH) {
     j2_throw_err(vm, "RangeError", "Maximum call stack size exceeded");
     return j2_v_undef();
   }
   if (fn.kind == J2_NATFN) {
+    { int h = 0; struct j2_val r = j2_stdlib_es_call_nat(vm, fn.u.nat.id, fn.u.nat.aux, fn.u.nat.node, this_v, args, argc, &h); if (h) return r; }
     if (fn.u.nat.id >= J2N_FETCH || fn.u.nat.id == J2N_CONSOLE_LOG ||
         fn.u.nat.id == J2N_PROMISE_RESOLVE_CB || fn.u.nat.id == J2N_PROMISE_REJECT_CB)
       return j2_dom_call_nat(vm, fn.u.nat.id, fn.u.nat.aux, fn.u.nat.node, args, argc);
@@ -224,6 +250,9 @@ struct j2_val j2_call(struct j2_vm *vm, struct j2_val fn, struct j2_val this_v,
   }
   if (fn.kind == J2_FN) {
     struct j2_fn *f = (struct j2_fn *)fn.u.ptr;
+    struct j2_val bc_res = j2_v_undef();
+    if (f->is_bound_nat) return j2_stdlib_es_call_bound_fn(vm, f, this_v, args, argc);
+    if (j2_bc_call_fn(vm, f, this_v, args, argc, &bc_res)) return bc_res;
     struct j2_env *saved_env = vm->cur_env;
     struct j2_val saved_this = vm->cur_this;
     struct j2_obj *saved_sp = vm->cur_super_proto;
@@ -265,13 +294,11 @@ struct j2_val j2_call(struct j2_vm *vm, struct j2_val fn, struct j2_val this_v,
     vm->flow = 0;
     {
       struct j2_lx blx;
-      memset(&blx, 0, sizeof(blx));
-      blx.s = f->body_src; blx.len = f->body_len; blx.allow_re = 1;
-      j2_lx_next(&blx);
+      j2_fn_init_lx(f, &blx);
       if (f->is_expr_body) {
         res = j2_ev_expr(vm, &blx, 0);
       } else {
-        while (blx.cur.k != TK_EOF && vm->flow == 0) j2_ev_stmt(vm, &blx);
+        while (blx.cur.k != TK_EOF && vm->flow == 0) { size_t sp = blx.pos, st = blx.tpos; j2_ev_stmt(vm, &blx); if (blx.pos == sp && blx.tpos == st && blx.cur.k != TK_EOF) j2_lx_next(&blx); }
         if (vm->flow == 1) res = vm->flow_val;
       }
     }
@@ -303,9 +330,8 @@ struct j2_val j2_call(struct j2_vm *vm, struct j2_val fn, struct j2_val this_v,
   }
   return j2_v_undef();
 }
-
-struct j2_val j2_construct(struct j2_vm *vm, struct j2_val ctor,
-                           const struct j2_val *args, size_t argc) {
+struct j2_val j2_call(struct j2_vm *vm, struct j2_val fn, struct j2_val this_v, const struct j2_val *args, size_t argc) { struct j2_val r; vm->gc_lock++; r = j2_call_in(vm, fn, this_v, args, argc); vm->gc_lock--; return r; }
+static struct j2_val j2_ctor_in(struct j2_vm *vm, struct j2_val ctor, const struct j2_val *args, size_t argc) {
   if (ctor.kind == J2_NATFN) return j2_call(vm, ctor, j2_v_undef(), args, argc);
   if (ctor.kind == J2_FN) {
     struct j2_fn *f = (struct j2_fn *)ctor.u.ptr;
@@ -319,6 +345,7 @@ struct j2_val j2_construct(struct j2_vm *vm, struct j2_val ctor,
   }
   return j2_v_undef();
 }
+struct j2_val j2_construct(struct j2_vm *vm, struct j2_val ctor, const struct j2_val *args, size_t argc) { struct j2_val r; vm->gc_lock++; r = j2_ctor_in(vm, ctor, args, argc); vm->gc_lock--; return r; }
 
 static struct j2_val eval_template(struct j2_vm *vm, const char *s, size_t len) {
   struct j2_str *out = j2_str_c(vm, "");
@@ -409,7 +436,6 @@ static int try_parse_arrow(struct j2_vm *vm, struct j2_lx *lx, struct j2_val *ou
   j2_lx_next(lx);
   {
     struct j2_fn *f = j2_fn_new(vm);
-    size_t bs, be;
     f->closure = vm->cur_env;
     f->is_arrow = 1;
     f->param_count = pc;
@@ -417,40 +443,8 @@ static int try_parse_arrow(struct j2_vm *vm, struct j2_lx *lx, struct j2_val *ou
       f->params = (struct j2_str **)j2_raw_alloc(vm, pc * sizeof(*f->params));
       memcpy(f->params, tmp_p, pc * sizeof(*f->params));
     }
-    if (lx->cur.k == TK_LB) {
-      int d = 1;
-      bs = lx->pos;
-      j2_lx_next(lx);
-      while (lx->cur.k != TK_EOF && d > 0) {
-        if (lx->cur.k == TK_LB) d++;
-        else if (lx->cur.k == TK_RB) d--;
-        if (d > 0) j2_lx_next(lx);
-      }
-      be = (size_t)(lx->cur.p - lx->s);
-      if (lx->cur.k == TK_RB) j2_lx_next(lx);
-      f->body_src = lx->s + bs; f->body_len = be >= bs ? be - bs : 0u;
-      f->is_expr_body = 0;
-    } else {
-      int pd = 0, bd = 0, kd = 0;
-      bs = (size_t)(lx->cur.p - lx->s);
-      if ((lx->cur.k == TK_STR || lx->cur.k == TK_TMPL || lx->cur.k == TK_RE) &&
-          bs > 0u)
-        bs--;
-      while (lx->cur.k != TK_EOF) {
-        if (lx->cur.k == TK_LP) pd++;
-        else if (lx->cur.k == TK_RP) { if (pd == 0) break; pd--; }
-        else if (lx->cur.k == TK_LB) bd++;
-        else if (lx->cur.k == TK_RB) { if (bd == 0) break; bd--; }
-        else if (lx->cur.k == TK_LK) kd++;
-        else if (lx->cur.k == TK_RK) { if (kd == 0) break; kd--; }
-        else if (pd == 0 && bd == 0 && kd == 0 &&
-                 (lx->cur.k == TK_COMMA || lx->cur.k == TK_SEMI)) break;
-        j2_lx_next(lx);
-      }
-      be = (size_t)(lx->cur.p - lx->s);
-      f->body_src = lx->s + bs; f->body_len = be >= bs ? be - bs : 0u;
-      f->is_expr_body = 1;
-    }
+    if (lx->cur.k == TK_LB) (void)j2_lx_slice_block(lx, f);
+    else (void)j2_lx_slice_arrow_expr(lx, f);
     *out = j2_v_fn(f);
     return 1;
   }
@@ -527,6 +521,18 @@ static struct j2_val ev_primary(struct j2_vm *vm, struct j2_lx *lx) {
   if (j2_tk_kw(&lx->cur, "class")) {
     j2_lx_next(lx); return j2_v_fn(j2_parse_class_pub(vm, lx, 0));
   }
+  if (j2_tk_kw(&lx->cur, "import")) {
+    struct j2_lx sv = *lx;
+    j2_lx_next(lx);
+    if (lx->cur.k == TK_LP) {
+      struct j2_val arg;
+      j2_lx_next(lx);
+      arg = j2_ev_expr(vm, lx, 0);
+      if (lx->cur.k == TK_RP) j2_lx_next(lx);
+      return j2_dynamic_import(vm, arg);
+    }
+    *lx = sv;
+  }
   if (j2_tk_kw(&lx->cur, "new")) {
     struct j2_val ctor;
     j2_lx_next(lx);
@@ -551,10 +557,9 @@ static struct j2_val ev_primary(struct j2_vm *vm, struct j2_lx *lx) {
       if (lx->cur.k == TK_ELLIP) {
         struct j2_val sv;
         j2_lx_next(lx); sv = j2_ev_expr(vm, lx, 2);
-        if (sv.kind == J2_ARR) {
-          struct j2_arr *sa = (struct j2_arr *)sv.u.ptr;
-          size_t i;
-          for (i = 0u; i < sa->len; ++i) j2_arr_push(vm, a, sa->items[i]);
+        if (sv.kind == J2_ARR && sv.u.ptr) {
+          struct j2_arr *sa = (struct j2_arr *)sv.u.ptr; size_t i;
+          if (sa->items) for (i = 0u; i < sa->len; ++i) j2_arr_push(vm, a, sa->items[i]);
         }
       } else j2_arr_push(vm, a, j2_ev_expr(vm, lx, 2));
       if (lx->cur.k == TK_COMMA) j2_lx_next(lx);
@@ -571,10 +576,9 @@ static struct j2_val ev_primary(struct j2_vm *vm, struct j2_lx *lx) {
       struct j2_val v;
       if (lx->cur.k == TK_ELLIP) {
         j2_lx_next(lx); v = j2_ev_expr(vm, lx, 2);
-        if (v.kind == J2_OBJ) {
-          struct j2_obj *so = (struct j2_obj *)v.u.ptr;
-          size_t i;
-          for (i = 0u; i < so->cap; ++i)
+        if (v.kind == J2_OBJ && v.u.ptr) {
+          struct j2_obj *so = (struct j2_obj *)v.u.ptr; size_t i;
+          if (so->props) for (i = 0u; i < so->cap; ++i)
             if (so->props[i].used && so->props[i].key)
               j2_obj_set(vm, o, so->props[i].key->data, so->props[i].key->len, so->props[i].val);
         }
@@ -589,13 +593,14 @@ static struct j2_val ev_primary(struct j2_vm *vm, struct j2_lx *lx) {
         }
         if (lx->cur.k == TK_LP) {
           struct j2_fn *mf = capy_j2_parse_fn_def(vm, lx, 0, 1, NULL);
-          mf->name = k; v = j2_v_fn(mf);
+          if (mf) mf->name = k;
+          v = j2_v_fn(mf);
         } else if (lx->cur.k == TK_COLON) {
           j2_lx_next(lx); v = j2_ev_expr(vm, lx, 2);
         } else {
-          v = j2_v_undef(); (void)j2_env_get(vm->cur_env, k->data, k->len, &v);
+          v = j2_v_undef(); if (k) (void)j2_env_get(vm->cur_env, k->data, k->len, &v);
         }
-        j2_obj_set(vm, o, k->data, k->len, v);
+        if (o && k) j2_obj_set(vm, o, k->data, k->len, v);
       }
       if (lx->cur.k == TK_COMMA) j2_lx_next(lx);
       else break;
@@ -663,8 +668,8 @@ static struct j2_val ev_postfix(struct j2_vm *vm, struct j2_lx *lx) {
         if (lx->cur.k == TK_RK) j2_lx_next(lx);
         if (lx->cur.k == TK_EQ || lx->cur.k == TK_PEQ || lx->cur.k == TK_MEQ ||
             lx->cur.k == TK_SEQ || lx->cur.k == TK_PP || lx->cur.k == TK_MM)
-          return ev_assign_prop(vm, lx, v, ks->data, ks->len);
-        v = j2_get_prop(vm, v, ks->data, ks->len);
+          return ks ? ev_assign_prop(vm, lx, v, ks->data, ks->len) : j2_v_undef();
+        v = ks ? j2_get_prop(vm, v, ks->data, ks->len) : j2_v_undef();
       } else if (lx->cur.k == TK_LP) {
         v = ev_args_call(vm, lx, v, j2_v_undef(), 0, 0, NULL, 0u);
       } else if (lx->cur.k == TK_ID) {
@@ -684,8 +689,8 @@ static struct j2_val ev_postfix(struct j2_vm *vm, struct j2_lx *lx) {
       if (lx->cur.k == TK_RK) j2_lx_next(lx);
       if (lx->cur.k == TK_EQ || lx->cur.k == TK_PEQ || lx->cur.k == TK_MEQ ||
           lx->cur.k == TK_SEQ || lx->cur.k == TK_PP || lx->cur.k == TK_MM)
-        return ev_assign_prop(vm, lx, v, ks->data, ks->len);
-      v = j2_get_prop(vm, v, ks->data, ks->len);
+        return ks ? ev_assign_prop(vm, lx, v, ks->data, ks->len) : j2_v_undef();
+      v = ks ? j2_get_prop(vm, v, ks->data, ks->len) : j2_v_undef();
     } else if (lx->cur.k == TK_LP) {
       v = ev_args_call(vm, lx, v, j2_v_undef(), 0, 0, NULL, 0u);
     } else break;
@@ -711,7 +716,7 @@ static struct j2_val ev_unary(struct j2_vm *vm, struct j2_lx *lx) {
       struct j2_str *ks;
       j2_lx_next(lx); ks = j2_to_str(vm, j2_ev_expr(vm, lx, 0));
       if (lx->cur.k == TK_RK) j2_lx_next(lx);
-      if (base.kind == J2_OBJ) j2_obj_del((struct j2_obj *)base.u.ptr, ks->data, ks->len);
+      if (base.kind == J2_OBJ && ks) j2_obj_del((struct j2_obj *)base.u.ptr, ks->data, ks->len);
     }
     return j2_v_bool(1);
   }
@@ -753,9 +758,9 @@ static int op_prec(const struct j2_tok *t) {
   }
 }
 
-struct j2_val j2_ev_expr(struct j2_vm *vm, struct j2_lx *lx, int min_prec) {
+static struct j2_val ev_expr_one(struct j2_vm *vm, struct j2_lx *lx, int min_prec) {
   struct j2_val lhs;
-  if (min_prec == 0 && lx->cur.k == TK_ID) {
+  if (min_prec <= 2 && lx->cur.k == TK_ID) {
     struct j2_lx save = *lx;
     const char *np = lx->cur.p; size_t nl = lx->cur.len;
     j2_lx_next(lx);
@@ -770,10 +775,16 @@ struct j2_val j2_ev_expr(struct j2_vm *vm, struct j2_lx *lx, int min_prec) {
       if (op == TK_PP) nv = j2_v_num(j2_to_num(cur) + 1.0);
       else if (op == TK_MM) nv = j2_v_num(j2_to_num(cur) - 1.0);
       else if (op == TK_EQ) nv = j2_ev_expr(vm, lx, 2);
-      else if (op == TK_AND_EQ) nv = j2_to_bool(cur) ? j2_ev_expr(vm, lx, 2) : cur;
-      else if (op == TK_OR_EQ) nv = j2_to_bool(cur) ? cur : j2_ev_expr(vm, lx, 2);
-      else if (op == TK_NULL_EQ)
-        nv = (cur.kind == J2_NULL || cur.kind == J2_UNDEF) ? j2_ev_expr(vm, lx, 2) : cur;
+      else if (op == TK_AND_EQ) {
+        if (!j2_to_bool(cur)) { j2_lx_skip_expr(lx, 2); return cur; }
+        nv = j2_ev_expr(vm, lx, 2);
+      } else if (op == TK_OR_EQ) {
+        if (j2_to_bool(cur)) { j2_lx_skip_expr(lx, 2); return cur; }
+        nv = j2_ev_expr(vm, lx, 2);
+      } else if (op == TK_NULL_EQ) {
+        if (cur.kind != J2_NULL && cur.kind != J2_UNDEF) { j2_lx_skip_expr(lx, 2); return cur; }
+        nv = j2_ev_expr(vm, lx, 2);
+      }
       else {
         struct j2_val rhs = j2_ev_expr(vm, lx, 2);
         if (op == TK_PEQ && (cur.kind == J2_STR || rhs.kind == J2_STR))
@@ -799,16 +810,19 @@ struct j2_val j2_ev_expr(struct j2_vm *vm, struct j2_lx *lx, int min_prec) {
     if (prec < min_prec) break;
     op = lx->cur.k;
     if (op == TK_AND) {
-      j2_lx_next(lx); rhs = j2_ev_expr(vm, lx, prec + 1);
-      lhs = j2_to_bool(lhs) ? rhs : lhs; continue;
+      j2_lx_next(lx);
+      if (!j2_to_bool(lhs)) { j2_lx_skip_expr(lx, prec + 1); continue; }
+      lhs = j2_ev_expr(vm, lx, prec + 1); continue;
     }
     if (op == TK_OR) {
-      j2_lx_next(lx); rhs = j2_ev_expr(vm, lx, prec + 1);
-      lhs = j2_to_bool(lhs) ? lhs : rhs; continue;
+      j2_lx_next(lx);
+      if (j2_to_bool(lhs)) { j2_lx_skip_expr(lx, prec + 1); continue; }
+      lhs = j2_ev_expr(vm, lx, prec + 1); continue;
     }
     if (op == TK_NULLISH) {
-      j2_lx_next(lx); rhs = j2_ev_expr(vm, lx, prec + 1);
-      lhs = (lhs.kind == J2_NULL || lhs.kind == J2_UNDEF) ? rhs : lhs; continue;
+      j2_lx_next(lx);
+      if (lhs.kind != J2_NULL && lhs.kind != J2_UNDEF) { j2_lx_skip_expr(lx, prec + 1); continue; }
+      lhs = j2_ev_expr(vm, lx, prec + 1); continue;
     }
     if (j2_tk_kw(&lx->cur, "instanceof")) {
       struct j2_obj *curp = lhs.kind == J2_OBJ ? ((struct j2_obj *)lhs.u.ptr)->proto : NULL;
@@ -827,7 +841,7 @@ struct j2_val j2_ev_expr(struct j2_vm *vm, struct j2_lx *lx, int min_prec) {
     if (j2_tk_kw(&lx->cur, "in")) {
       struct j2_str *ks = j2_to_str(vm, lhs);
       j2_lx_next(lx); rhs = j2_ev_expr(vm, lx, prec + 1);
-      lhs = j2_v_bool(rhs.kind == J2_OBJ &&
+      lhs = j2_v_bool(ks && rhs.kind == J2_OBJ && rhs.u.ptr &&
                       j2_obj_get_raw((struct j2_obj *)rhs.u.ptr, ks->data, ks->len, NULL, NULL));
       continue;
     }
@@ -861,12 +875,26 @@ struct j2_val j2_ev_expr(struct j2_vm *vm, struct j2_lx *lx, int min_prec) {
     default: break;
     }
   }
-  if (min_prec <= 2 && lx->cur.k == TK_Q) {
-    struct j2_val tv, fv;
-    j2_lx_next(lx); tv = j2_ev_expr(vm, lx, 2);
-    if (lx->cur.k == TK_COLON) j2_lx_next(lx);
-    fv = j2_ev_expr(vm, lx, 2);
-    lhs = j2_to_bool(lhs) ? tv : fv;
+  if (vm->flow == 0 && min_prec <= 2 && lx->cur.k == TK_Q) {
+    int take = j2_to_bool(lhs);
+    j2_lx_next(lx);
+    if (take) {
+      lhs = j2_ev_expr(vm, lx, 2);
+      if (lx->cur.k == TK_COLON) j2_lx_next(lx);
+      j2_lx_skip_expr(lx, 2);
+    } else {
+      j2_lx_skip_expr(lx, 2);
+      if (lx->cur.k == TK_COLON) j2_lx_next(lx);
+      lhs = j2_ev_expr(vm, lx, 2);
+    }
+  }
+  return lhs;
+}
+
+struct j2_val j2_ev_expr(struct j2_vm *vm, struct j2_lx *lx, int min_prec) {
+  struct j2_val lhs = ev_expr_one(vm, lx, min_prec);
+  while (vm->flow == 0 && min_prec == 0 && lx->cur.k == TK_COMMA) {
+    j2_lx_next(lx); lhs = ev_expr_one(vm, lx, 2);
   }
   return lhs;
 }

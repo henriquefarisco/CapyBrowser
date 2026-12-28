@@ -44,6 +44,18 @@ void j2_ce_init_globals(struct j2_vm *vm) {
   j2_obj_set_c(vm, ce, "_defs", j2_v_obj(defs));
   j2_obj_set_c(vm, vm->window_obj, "customElements", j2_v_obj(ce));
   j2_env_def(vm, vm->global_env, "customElements", 14u, j2_v_obj(ce), 0);
+  {
+    /* Minimal HTMLElement base class so `class X extends HTMLElement` works. */
+    struct j2_fn *he = j2_fn_new(vm);
+    if (he) {
+      he->name = j2_str_c(vm, "HTMLElement");
+      he->closure = vm->global_env;
+      he->prototype = j2_obj_new(vm, vm->obj_proto);
+      he->body_src = "";
+      j2_obj_set_c(vm, vm->window_obj, "HTMLElement", j2_v_fn(he));
+      j2_env_def(vm, vm->global_env, "HTMLElement", 11u, j2_v_fn(he), 0);
+    }
+  }
 }
 
 static struct j2_obj *ce_get_defs(struct j2_obj *ce) {
@@ -64,7 +76,20 @@ static void ce_upgrade_existing(struct j2_vm *vm, size_t node,
   nd = &vm->doc->nodes[node];
   if (nd->type == CAPY_DOM_ELEMENT && nd->name[0] != '\0' &&
       j2_mem_eq_ci(nd->name, strlen(nd->name), tag)) {
-    if (ctor.kind == J2_OBJ) {
+    if (ctor.kind == J2_FN) {
+      struct j2_fn *f = (struct j2_fn *)ctor.u.ptr;
+      struct j2_obj *inst = j2_obj_new(vm, f->prototype);
+      struct j2_val cb;
+      if (inst) {
+        inst->dom_node = node;
+        (void)j2_call(vm, ctor, j2_v_obj(inst), NULL, 0u);
+        if (f->prototype &&
+            j2_obj_get_raw(f->prototype, "connectedCallback", 17u, &cb, NULL) &&
+            cb.kind == J2_FN) {
+          (void)j2_call(vm, cb, j2_v_obj(inst), NULL, 0u);
+        }
+      }
+    } else if (ctor.kind == J2_OBJ) {
       struct j2_obj *inst = j2_obj_new(vm, NULL);
       struct j2_val pv, cb;
       inst->dom_node = node;
@@ -123,7 +148,15 @@ struct j2_val j2_shadow_attach(struct j2_vm *vm, struct j2_obj *host,
   if (vm->shadow_host_count < J2_SHADOW_HOSTS_MAX) {
     vm->shadow_sr_nodes[vm->shadow_host_count] = sr_node;
     vm->shadow_host_nodes[vm->shadow_host_count] = host->dom_node;
+    vm->shadow_sr_objs[vm->shadow_host_count] = sr;
+    vm->shadow_sr_open[vm->shadow_host_count] = (uint8_t)(is_open ? 1u : 0u);
     vm->shadow_host_count++;
+  }
+  if (vm->doc && vm->doc->shadow_count < CAPY_DOM_MAX_SHADOW_ROOTS) {
+    struct capy_dom_shadow_link *sl = &vm->doc->shadows[vm->doc->shadow_count++];
+    sl->host_node = host->dom_node;
+    sl->sr_node = sr_node;
+    sl->is_open = (uint8_t)(is_open ? 1u : 0u);
   }
   return j2_v_obj(sr);
 }

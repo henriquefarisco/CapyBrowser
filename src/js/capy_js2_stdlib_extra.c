@@ -21,6 +21,7 @@ void j2_stdlib_register_extra(struct j2_vm *vm, struct j2_obj *obj_ns,
   j2_env_def(vm, vm->global_env, "DataView", 8u, j2_v_nat(J2N_DATAVIEW_CTOR, 0u, 0u), 0);
   j2_env_def(vm, vm->global_env, "TextEncoder", 11u, j2_v_nat(J2N_TEXTENC_CTOR, 0u, 0u), 0);
   j2_env_def(vm, vm->global_env, "TextDecoder", 11u, j2_v_nat(J2N_TEXTDEC_CTOR, 0u, 0u), 0);
+  j2_stdlib_register_es(vm, obj_ns, prom_ns);
 }
 
 struct j2_val j2_stdlib_call_extra_nat(struct j2_vm *vm, uint16_t id,
@@ -86,8 +87,11 @@ struct j2_val j2_stdlib_call_extra_nat(struct j2_vm *vm, uint16_t id,
     return j2_v_null();
   case J2N_OBJ_IS:
     if (argc < 2u) return j2_v_bool(argc == 0u);
-    if (args[0].kind == J2_NUM && args[1].kind == J2_NUM &&
-        j2_isnan(args[0].u.n) && j2_isnan(args[1].u.n)) return j2_v_bool(1);
+    if (args[0].kind == J2_NUM && args[1].kind == J2_NUM) {
+      if (j2_isnan(args[0].u.n) && j2_isnan(args[1].u.n)) return j2_v_bool(1);
+      if (args[0].u.n == 0.0 && args[1].u.n == 0.0)
+        return j2_v_bool((1.0 / args[0].u.n) == (1.0 / args[1].u.n));
+    }
     return j2_v_bool(j2_strict_eq(args[0], args[1]));
   case J2N_PROMISE_RACE: {
     struct j2_promise *p = j2_promise_new(vm);
@@ -145,11 +149,15 @@ struct j2_val j2_stdlib_call_extra_nat(struct j2_vm *vm, uint16_t id,
   }
   case J2N_WEAKMAP_CTOR: {
     struct j2_map *m = j2_map_new(vm, 0);
-    struct j2_val v; memset(&v, 0, sizeof(v)); v.kind = J2_MAP; v.u.ptr = &m->hdr; return v;
+    struct j2_val v;
+    if (m) m->is_weak = 1u;
+    memset(&v, 0, sizeof(v)); v.kind = J2_MAP; v.u.ptr = m ? &m->hdr : NULL; return v;
   }
   case J2N_WEAKSET_CTOR: {
     struct j2_map *m = j2_map_new(vm, 1);
-    struct j2_val v; memset(&v, 0, sizeof(v)); v.kind = J2_SET; v.u.ptr = &m->hdr; return v;
+    struct j2_val v;
+    if (m) m->is_weak = 1u;
+    memset(&v, 0, sizeof(v)); v.kind = J2_SET; v.u.ptr = m ? &m->hdr : NULL; return v;
   }
   case J2N_ARRAYBUF_CTOR: {
     size_t n = argc ? (size_t)j2_to_num(args[0]) : 0u;
@@ -182,7 +190,7 @@ struct j2_val j2_stdlib_call_extra_nat(struct j2_vm *vm, uint16_t id,
     j2_obj_set_c(vm, td, "encoding", j2_v_str(j2_str_c(vm, "utf-8")));
     return j2_v_obj(td);
   }
-  default: return j2_v_undef();
+  default: return j2_stdlib_call_es_nat(vm, id, aux, args, argc);
   }
 }
 
@@ -358,16 +366,11 @@ struct j2_val j2_stdlib_call_arr(struct j2_vm *vm, struct j2_arr *a,
     }
     return j2_v_arr(a);
   }
-  if (j2_mem_eq_ci(m, mlen, "flat")) {
-    struct j2_arr *r = j2_arr_new(vm, a->len + 4u);
-    size_t i, k;
-    for (i = 0u; i < a->len; ++i) {
-      if (a->items[i].kind == J2_ARR) {
-        struct j2_arr *sub = (struct j2_arr *)a->items[i].u.ptr;
-        for (k = 0u; k < sub->len; ++k) j2_arr_push(vm, r, sub->items[k]);
-      } else j2_arr_push(vm, r, a->items[i]);
-    }
-    return j2_v_arr(r);
+  if (j2_mem_eq_ci(m, mlen, "flat") || j2_mem_eq_ci(m, mlen, "flatmap") ||
+      j2_mem_eq_ci(m, mlen, "at")) {
+    int h = 0;
+    struct j2_val rv = j2_stdlib_call_arr_es(vm, a, m, mlen, args, argc, &h);
+    if (h) return rv;
   }
   if (j2_mem_eq_ci(m, mlen, "fill") && argc) {
     size_t st = argc >= 2u ? (size_t)j2_to_num(args[1]) : 0u;
@@ -592,6 +595,12 @@ struct j2_val j2_stdlib_call_map(struct j2_vm *vm, struct j2_map *mp,
     struct j2_val k = argc ? args[0] : j2_v_undef();
     struct j2_val v = (mp->is_set || argc < 2u) ? j2_v_bool(1) : args[1];
     struct j2_val r;
+    if (mp->is_weak && k.kind != J2_OBJ && k.kind != J2_ARR &&
+        k.kind != J2_FN && k.kind != J2_MAP && k.kind != J2_SET &&
+        k.kind != J2_PROMISE && k.kind != J2_REGEX && k.kind != J2_TYPED) {
+      j2_throw_err(vm, "TypeError", "Invalid value used as weak key");
+      return j2_v_undef();
+    }
     for (i = 0u; i < mp->cap; ++i)
       if (mp->entries[i].used && j2_strict_eq(mp->entries[i].key, k)) {
         mp->entries[i].val = v; goto ret_self;

@@ -58,6 +58,76 @@ typedef void (*j2_style_emit_fn)(void *emit_ctx, const char *prop,
 typedef int (*j2_computed_style_fn)(void *ctx, size_t dom_node,
                                     j2_style_emit_fn emit, void *emit_ctx);
 
+struct capy_mod_graph;
+struct capy_style_sheet;
+struct capy_style_tree;
+struct j2_worker_slot;
+struct j2_edit_history;
+
+typedef int (*j2_ext_fetch_fn)(void *ctx, const char *url,
+                               const char **out_src, size_t *out_len);
+typedef int (*j2_ext_allow_inline_fn)(void *ctx);
+
+/* Wave 2 additive extended fetch + MSE + media capability hooks. */
+struct j2_fetch_req {
+  const char *method;
+  const char *url;
+  const char *content_type;
+  const char *headers_raw; /* "Name: Value\r\n..." or NULL */
+  const char *body;
+  size_t body_len;
+  int (*is_aborted)(void *sig_ctx);
+  void *sig_ctx;
+};
+
+struct j2_fetch_resp {
+  int status;
+  int aborted;
+  char *body;
+  size_t body_len;
+  const char *headers_raw; /* "Name: Value\r\n..." or NULL (valid during call) */
+};
+
+typedef int (*j2_fetch_ex_fn)(void *ctx, const struct j2_fetch_req *req,
+                              struct j2_fetch_resp *resp);
+typedef const char *(*j2_media_can_play_fn)(void *ctx, const char *mime);
+typedef int (*j2_mse_create_fn)(void *ctx, uint32_t *out_id,
+                                char *out_url, size_t url_cap);
+typedef int (*j2_mse_is_supported_fn)(void *ctx, const char *mime);
+typedef int (*j2_mse_add_buf_fn)(void *ctx, uint32_t src_id, const char *mime,
+                                 int *out_sb_idx);
+typedef int (*j2_mse_append_fn)(void *ctx, uint32_t src_id, int sb_idx,
+                                const uint8_t *data, size_t len);
+typedef int (*j2_mse_end_fn)(void *ctx, uint32_t src_id);
+typedef int (*j2_mse_revoke_fn)(void *ctx, const char *blob_url);
+
+/* Wave 3 additive: host SHA-256 (BearSSL) + <video>/<audio> state bridge. */
+struct j2_media_state {
+  int ready_state;
+  double current_time;
+  double duration;
+  int video_width;
+  int video_height;
+  int error_code;
+  double buffered_start;
+  double buffered_end;
+  int has_buffered;
+};
+typedef int (*j2_sha256_fn)(void *ctx, const uint8_t *data, size_t len,
+                            uint8_t out[32]);
+typedef int (*j2_media_get_state_fn)(void *ctx, uint32_t node_id,
+                                     const char *src,
+                                     struct j2_media_state *out);
+
+/* Wave 6b additive: cross-origin iframe/window postMessage hook.
+ * `iframe_node_id` is the DOM node index of the target <iframe> (or
+ * CAPY_DOM_NONE for non-iframe target). `msg_json` is JSON-encoded payload
+ * (valid only during the call). Return 0 on delivery/accept. */
+typedef int (*j2_iframe_post_message_fn)(void *ctx, size_t iframe_node_id,
+                                         const char *target_origin,
+                                         const char *msg_json,
+                                         size_t msg_len);
+
 struct j2_hooks {
   j2_alloc_fn alloc;
   j2_free_fn free;
@@ -73,6 +143,25 @@ struct j2_hooks {
   j2_cookie_set_fn cookie_set;
   j2_computed_style_fn get_computed_style;
   void *user_ctx;
+  /* P15b-2g additive hooks (zero-initialized when omitted). */
+  j2_ext_fetch_fn mod_fetch;
+  j2_ext_allow_inline_fn mod_allow_inline;
+  j2_ext_fetch_fn worker_fetch;
+  void *mod_ctx;
+  /* Wave 2 additive hooks (zero-initialized when omitted). */
+  j2_fetch_ex_fn fetch_ex;
+  j2_media_can_play_fn media_can_play;
+  j2_mse_create_fn mse_create;
+  j2_mse_is_supported_fn mse_is_supported;
+  j2_mse_add_buf_fn mse_add_buf;
+  j2_mse_append_fn mse_append;
+  j2_mse_end_fn mse_end;
+  j2_mse_revoke_fn mse_revoke;
+  /* Wave 3 additive hooks (zero-initialized when omitted). */
+  j2_sha256_fn sha256;
+  j2_media_get_state_fn media_get_state;
+  /* Wave 6b additive hooks (zero-initialized when omitted). */
+  j2_iframe_post_message_fn iframe_post_message;
 };
 
 /* ---- Dynamic GC value model --------------------------------------------- */
@@ -178,6 +267,23 @@ struct j2_obj {
   uint8_t is_date;
   double date_ms;
   struct j2_typed *backing;
+  /* P15b-2g additive: Web Worker handle. */
+  uint8_t is_worker;
+  uint8_t worker_id;
+  /* Wave 2 additive: AbortController / AbortSignal / performance / MSE host ID. */
+  uint8_t is_abort_ctrl;
+  uint8_t is_abort_sig;
+  uint8_t is_perf;
+  uint8_t aborted;
+  uint8_t mse_ext;
+  uint8_t sb_idx;
+  uint32_t mse_ext_id;
+  uint8_t is_crypto_subtle;
+  uint8_t is_time_ranges;
+  /* Wave 6b additive: HTMLIFrameElement.contentWindow / ev.source proxy. */
+  uint8_t is_iframe_win;
+  /* Wave 14 additive: standalone EventTarget instance. */
+  uint8_t is_event_target;
 };
 
 struct j2_arr {
@@ -224,6 +330,18 @@ struct j2_fn {
   int has_bound_this;
   struct j2_val *bound_args;
   size_t bound_argc;
+  /* Wave 6 additive: pre-tokenized body slice (references owning script_chunk). */
+  const struct j2_tokbuf *body_tb;
+  size_t body_tpos;
+  size_t body_tend;
+  /* Wave 8 additive: lazily compiled bytecode (owned by vm->bc_list). */
+  struct j2_bc *bc;
+  uint8_t bc_tried; /* 0 = untried, 1 = compiled, 2 = unsupported */
+  /* Wave 16 additive: bound native function metadata (GC-safe via bound_this/args). */
+  uint8_t is_bound_nat;
+  uint16_t bound_nat_id;
+  uint16_t bound_nat_aux;
+  size_t bound_nat_node;
 };
 
 struct j2_promise_waiter {
@@ -262,6 +380,7 @@ struct j2_map {
   size_t count;
   size_t cap;
   int is_set;
+  uint8_t is_weak;
 };
 
 struct j2_typed {
@@ -314,9 +433,14 @@ struct j2_listener {
   struct j2_val fn;
 };
 
+struct j2_tokbuf;
+struct j2_bc;
+struct j2_bc_frame;
+
 struct j2_script_chunk {
   char *buf;
   size_t len;
+  struct j2_tokbuf *tb;
   struct j2_script_chunk *next;
 };
 
@@ -406,6 +530,46 @@ struct j2_vm {
   char console_log[J2_CONSOLE_MAX];
   size_t console_len;
   struct capy_js_canvas canvases[CAPY_JS_MAX_CANVASES];
+
+  /* P15b-2g / P17b additive state (zero-initialized by j2_init). */
+  uint64_t total_steps;
+  uint32_t yield_interval; /* 0 = default 16384 steps */
+  uint32_t yield_count;
+  uint32_t max_tick_steps; /* 0 = default max_steps */
+  int yielded_abort;
+  struct j2_worker_slot *workers; /* lazy-allocated */
+  struct capy_mod_graph *mod_graph; /* lazy-allocated for dynamic import / modules */
+  char cur_module_url[CAPY_URL_MAX_LEN + 1u];
+  const struct capy_style_sheet *style_sheet;
+  struct capy_style_tree *style_tree;
+  int style_dirty;
+  uint64_t style_recompute_count;
+  size_t sel_start_node;
+  size_t sel_start_off; /* UTF-8 byte offset inside sel_start_node */
+  size_t sel_end_node;
+  size_t sel_end_off;   /* UTF-8 byte offset inside sel_end_node */
+  int sel_has_range;
+  struct j2_edit_history *edit_hist; /* lazy-allocated undo/redo stack */
+  /* Wave 2 additive: persistent shadowRoot wrappers across getElementById(). */
+  struct j2_obj *shadow_sr_objs[J2_SHADOW_HOSTS_MAX];
+  uint8_t shadow_sr_open[J2_SHADOW_HOSTS_MAX];
+  /* Wave 3 additive: callable String namespace + non-reentrant fetch timer poll. */
+  struct j2_obj *str_ns;
+  int in_fetch_poll;
+  /* Wave 8 additive: compiled bytecode list & reusable operand/local slab. */
+  struct j2_bc *bc_list;
+  struct j2_bc_frame *bc_top;
+  struct j2_val *bc_stack;
+  uint32_t bc_stack_cap;
+  uint32_t bc_sp;
+  /* Wave 12b additive: non-zero prevents mid-expression GC sweeps. */
+  uint32_t gc_lock;
+  /* Wave 16 additive: built-in primitive/regex prototypes + Object/Array ns. */
+  struct j2_obj *num_proto;
+  struct j2_obj *bool_proto;
+  struct j2_obj *regex_proto;
+  struct j2_obj *obj_ns;
+  struct j2_obj *arr_ns;
 };
 
 /* ---- Public Lifecycle & Execution API ----------------------------------- */
@@ -417,6 +581,7 @@ int j2_eval(struct j2_vm *vm, const char *src, size_t len, struct j2_val *out);
 int j2_run_inline_scripts(struct j2_vm *vm);
 int j2_run_page_scripts(struct j2_vm *vm);
 int j2_tick(struct j2_vm *vm, uint64_t now_ms);
+int j2_pump_timers_abort(struct j2_vm *vm, uint64_t now_ms);
 int j2_dispatch_key(struct j2_vm *vm, const char *type, const char *key,
                     int key_code);
 int j2_dispatch_mouse(struct j2_vm *vm, const char *type, int x, int y,
@@ -441,6 +606,54 @@ void j2_queue_pending_script(struct j2_vm *vm, const char *url, size_t ulen,
 void j2_notify_mutation(struct j2_vm *vm, size_t target_node);
 void j2_drain_microtasks(struct j2_vm *vm);
 void j2_gc(struct j2_vm *vm);
+void j2_gc_safepoint(struct j2_vm *vm);
+
+/* P15b-2g / P17b additive APIs. */
+void j2_set_stylesheet(struct j2_vm *vm, const struct capy_style_sheet *sheet,
+                       struct capy_style_tree *tree);
+void j2_request_abort(struct j2_vm *vm);
+int j2_edit_undo(struct j2_vm *vm);
+int j2_edit_redo(struct j2_vm *vm);
+size_t j2_edit_get_utf16_offset(const struct j2_vm *vm);
+int j2_edit_set_utf16_offset(struct j2_vm *vm, size_t utf16_off);
+struct j2_val j2_dynamic_import(struct j2_vm *vm, struct j2_val spec_val);
+struct j2_val j2_worker_ctor(struct j2_vm *vm, const struct j2_val *args,
+                             size_t argc);
+struct j2_val j2_worker_call_method(struct j2_vm *vm, struct j2_obj *o,
+                                    const char *m, size_t mlen,
+                                    const struct j2_val *args, size_t argc);
+void j2_worker_pump(struct j2_vm *vm);
+void j2_worker_gc_mark(struct j2_vm *vm, void (*mark_val)(struct j2_val));
+void j2_worker_destroy_all(struct j2_vm *vm);
+void j2_edit_history_destroy(struct j2_vm *vm);
+void j2_mod_graph_destroy(struct j2_vm *vm);
+
+/* Wave 6b additive: cross-origin iframe/window messaging helpers. */
+int j2_dispatch_message_event(struct j2_vm *vm, size_t source_iframe_node_id,
+                              const char *origin, const char *data_json,
+                              size_t data_len);
+int j2_dispatch_iframe_load(struct j2_vm *vm, size_t iframe_node_id);
+
+/* Internal P17b editing helpers (capy_js2_edit.c). */
+size_t j2_utf8_to_utf16_off(const char *s, size_t byte_len, size_t byte_off);
+size_t j2_utf16_to_utf8_off(const char *s, size_t byte_len, size_t utf16_off);
+size_t j2_utf16_len(const char *s, size_t byte_len);
+int j2_edit_text_ex(struct j2_vm *vm, const char *text, size_t len,
+                    int backspace, const char *input_type, int record_undo);
+int j2_edit_shift_arrow(struct j2_vm *vm, int right);
+void j2_range_init_obj(struct j2_vm *vm, struct j2_obj *rng);
+int j2_range_call_method(struct j2_vm *vm, struct j2_obj *o,
+                         const char *m, size_t mlen,
+                         const struct j2_val *args, size_t argc,
+                         struct j2_val *out);
+int j2_sel_call_method(struct j2_vm *vm, struct j2_obj *o,
+                       const char *m, size_t mlen,
+                       const struct j2_val *args, size_t argc,
+                       struct j2_val *out);
+struct j2_val j2_sel_get_prop(struct j2_vm *vm, struct j2_obj *o,
+                              const char *k, size_t klen);
+struct j2_val j2_range_get_prop(struct j2_vm *vm, struct j2_obj *o,
+                                const char *k, size_t klen);
 
 /* ---- Internal Heap / Math / Conversions (capy_js2_heap.c) --------------- */
 
@@ -553,6 +766,7 @@ struct j2_promise *j2_promise_then(struct j2_vm *vm, struct j2_promise *p,
 struct j2_val j2_json_parse(struct j2_vm *vm, const char *s, size_t len);
 struct j2_str *j2_json_stringify(struct j2_vm *vm, struct j2_val v, int depth);
 void j2_stdlib_register_globals(struct j2_vm *vm);
+void j2_stdlib_mirror_window(struct j2_vm *vm);
 struct j2_val j2_stdlib_call_nat(struct j2_vm *vm, uint16_t id, uint16_t aux,
                                  struct j2_val this_v,
                                  const struct j2_val *args, size_t argc);
@@ -560,6 +774,9 @@ struct j2_val j2_stdlib_call_arr(struct j2_vm *vm, struct j2_arr *a,
                                  const char *m, size_t mlen,
                                  const struct j2_val *args, size_t argc);
 struct j2_val j2_stdlib_call_str(struct j2_vm *vm, struct j2_str *s,
+                                 const char *m, size_t mlen,
+                                 const struct j2_val *args, size_t argc);
+struct j2_val j2_stdlib_call_num(struct j2_vm *vm, double num,
                                  const char *m, size_t mlen,
                                  const struct j2_val *args, size_t argc);
 struct j2_val j2_stdlib_call_obj(struct j2_vm *vm, struct j2_obj *o,
@@ -582,6 +799,38 @@ void j2_stdlib_register_extra(struct j2_vm *vm, struct j2_obj *obj_ns,
 struct j2_val j2_stdlib_call_extra_nat(struct j2_vm *vm, uint16_t id,
                                        uint16_t aux, const struct j2_val *args,
                                        size_t argc);
+void j2_stdlib_register_es(struct j2_vm *vm, struct j2_obj *obj_ns,
+                           struct j2_obj *prom_ns);
+struct j2_val j2_stdlib_call_es_nat(struct j2_vm *vm, uint16_t id,
+                                    uint16_t aux, const struct j2_val *args,
+                                    size_t argc);
+struct j2_val j2_stdlib_call_arr_es(struct j2_vm *vm, struct j2_arr *a,
+                                    const char *m, size_t mlen,
+                                    const struct j2_val *args, size_t argc,
+                                    int *handled);
+struct j2_val j2_dom_call_child_es(struct j2_vm *vm, struct j2_obj *o,
+                                   const char *m, size_t mlen,
+                                   const struct j2_val *args, size_t argc,
+                                   int *handled);
+struct j2_val j2_et_call_es(struct j2_vm *vm, struct j2_obj *o,
+                            const char *m, size_t mlen,
+                            const struct j2_val *args, size_t argc,
+                            int *handled);
+struct j2_val j2_stdlib_es_get_prop(struct j2_vm *vm, struct j2_val obj,
+                                    const char *k, size_t klen);
+struct j2_val j2_stdlib_es_call_nat(struct j2_vm *vm, uint16_t id,
+                                    uint16_t aux, size_t node,
+                                    struct j2_val this_v,
+                                    const struct j2_val *args, size_t argc,
+                                    int *handled);
+struct j2_val j2_stdlib_es_call_method(struct j2_vm *vm, struct j2_val obj,
+                                       const char *k, size_t klen,
+                                       const struct j2_val *args, size_t argc,
+                                       int *handled);
+struct j2_val j2_stdlib_es_call_bound_fn(struct j2_vm *vm, struct j2_fn *f,
+                                         struct j2_val this_v,
+                                         const struct j2_val *args,
+                                         size_t argc);
 void j2_mtask_push(struct j2_vm *vm, struct j2_val fn, struct j2_val arg);
 
 /* ---- DOM & Web APIs (capy_js2_dom.c / capy_js2_webapi.c) ---------------- */
@@ -619,11 +868,12 @@ enum j2_nat_id {
   J2N_OBJ_KEYS, J2N_OBJ_VALUES, J2N_OBJ_ENTRIES, J2N_OBJ_ASSIGN,
   J2N_OBJ_CREATE, J2N_OBJ_FREEZE, J2N_OBJ_HAS_OWN, J2N_OBJ_FROM_ENTRIES,
   J2N_OBJ_DEF_PROP, J2N_OBJ_GET_OWN_NAMES, J2N_OBJ_GET_PROTO, J2N_OBJ_IS,
+  J2N_OBJ_DEF_PROPS, J2N_OBJ_GET_OWN_DESC, J2N_OBJ_SET_PROTO,
   J2N_ARR_IS_ARRAY, J2N_ARR_FROM,
   J2N_STR_FROM_CHAR,
   J2N_MATH_FN, J2N_DATE_NOW, J2N_DATE_CTOR,
   J2N_PROMISE_CTOR, J2N_PROMISE_RESOLVE, J2N_PROMISE_REJECT,
-  J2N_PROMISE_ALL, J2N_PROMISE_RACE, J2N_PROMISE_ALL_SETTLED,
+  J2N_PROMISE_ALL, J2N_PROMISE_RACE, J2N_PROMISE_ALL_SETTLED, J2N_PROMISE_ANY,
   J2N_QUEUE_MICROTASK, J2N_SYMBOL_CTOR, J2N_WEAKMAP_CTOR, J2N_WEAKSET_CTOR,
   J2N_ARRAYBUF_CTOR, J2N_DATAVIEW_CTOR, J2N_TEXTENC_CTOR, J2N_TEXTDEC_CTOR,
   J2N_PROMISE_RESOLVE_CB, J2N_PROMISE_REJECT_CB,
@@ -646,7 +896,25 @@ enum j2_nat_id {
   J2N_MEDIA_SOURCE_CTOR, J2N_MS_IS_SUPPORTED,
   J2N_URL_CREATE_OBJ, J2N_URL_REVOKE_OBJ,
   J2N_GET_COMPUTED_STYLE, J2N_GET_SELECTION, J2N_CREATE_RANGE,
-  J2N_DOM_EXEC_CMD, J2N_CLIP_READ, J2N_CLIP_WRITE
+  J2N_DOM_EXEC_CMD, J2N_CLIP_READ, J2N_CLIP_WRITE,
+  J2N_WORKER_CTOR, J2N_WORKER_PUMP,
+  J2N_ABORT_CTRL_CTOR, J2N_DOM_EXC_CTOR, J2N_PERF_NOW, J2N_HTML_ELEM_CTOR,
+  J2N_MSE_EMIT_EV,
+  J2N_POST_MESSAGE,
+  J2N_PROTO_METHOD, J2N_FN_PROTO_CALL, J2N_FN_PROTO_APPLY, J2N_FN_PROTO_BIND,
+  J2N_FUNC_CTOR
 };
+
+/* Wave 2 helpers (capy_js2_webapi.c / capy_js2_dom_call.c). */
+struct j2_val j2_make_dom_exception(struct j2_vm *vm, const char *msg,
+                                    const char *name);
+int j2_signal_is_aborted(struct j2_val sig_v);
+int j2_signal_aborted_cb(void *sig_ctx);
+void j2_headers_parse_raw(struct j2_vm *vm, struct j2_obj *hdr,
+                          const char *raw);
+void j2_headers_serialize(struct j2_vm *vm, struct j2_obj *ho,
+                          char *out, size_t cap, const char **out_ct);
+struct j2_val j2_crypto_digest(struct j2_vm *vm, const struct j2_val *args,
+                               size_t argc);
 
 #endif /* CAPY_JS2_H */

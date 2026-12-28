@@ -9,6 +9,7 @@
  */
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "url_parse.h" /* CAPY_URL_MAX_LEN */
 
@@ -62,5 +63,43 @@ void capy_html_tokenizer_init(struct capy_html_tokenizer *tk, const char *input,
 /* Produce the next token. Returns 1 if a token was produced, 0 at EOF. */
 int capy_html_tokenizer_next(struct capy_html_tokenizer *tk,
                              struct capy_html_token *tok);
+
+/* ---- Incremental chunked HTML5 tokenizer (P07, Etapa 16B) ----------------
+ * Accepts arbitrary chunk boundaries (including 1 byte at a time), buffering
+ * split UTF-8 multibyte sequences, split HTML character references (&...;),
+ * split tags/comments/declarations, and split rawtext closing tags (</script>).
+ * Pure freestanding C11, zero malloc. TEXT tokens emitted to `emit` contain
+ * already-decoded UTF-8 valid for the duration of the callback. */
+#define CAPY_HTML_STREAM_TAG_CAP  1024u
+#define CAPY_HTML_STREAM_TEXT_CAP 1024u
+#define CAPY_HTML_STREAM_ENT_CAP  40u
+
+struct capy_html_stream_tok {
+  int state; /* 0=text, 1=tag/comment/decl, 2=entity, 3=rawtext */
+  uint8_t utf8_pend[4];
+  size_t utf8_len;
+  size_t utf8_need;
+  char ent_pend[CAPY_HTML_STREAM_ENT_CAP];
+  size_t ent_len;
+  char tag_pend[CAPY_HTML_STREAM_TAG_CAP];
+  size_t tag_len;
+  char text_out[CAPY_HTML_STREAM_TEXT_CAP];
+  size_t text_len;
+  char raw_end[CAPY_HTML_TAG_MAX + 1];
+  int tag_quote; /* 0, '"', or '\'' while scanning tag_pend */
+  int tag_overflow;
+  int in_raw;
+  int saw_eof;
+};
+
+typedef void (*capy_html_stream_emit_fn)(void *ctx,
+                                         const struct capy_html_token *tok);
+
+int capy_html_stream_tok_init(struct capy_html_stream_tok *st);
+int capy_html_stream_tok_feed(struct capy_html_stream_tok *st,
+                              const char *chunk, size_t len,
+                              capy_html_stream_emit_fn emit, void *ctx);
+int capy_html_stream_tok_finish(struct capy_html_stream_tok *st,
+                                capy_html_stream_emit_fn emit, void *ctx);
 
 #endif /* CAPY_HTML_TOKENIZER_H */

@@ -27,6 +27,7 @@ struct lpx_ctx {
   struct lpx_clip clip;
   struct lpx_cb cb;
   int32_t z_ctx;
+  size_t shadow_host;
 };
 
 size_t lpx_intern(struct capy_dl_px *dl, const char *s, size_t len);
@@ -68,5 +69,31 @@ int32_t lpx_measure_intrinsic_w(struct lpx_ctx *c, size_t idx, int32_t max_w);
 int32_t lpx_layout_node(struct lpx_ctx *c, size_t idx, int32_t x, int32_t y,
                         int32_t avail_w, int32_t *out_w, int is_fixed,
                         size_t link_node);
+void lpx_layout_oof(struct lpx_ctx *c, size_t ch, int is_fixed_parent);
+void lpx_flow_atomic(struct lpx_ctx *c, size_t idx,
+                     const struct capy_style_computed *parent,
+                     int32_t x, int32_t avail_w, int32_t *cur_x,
+                     int32_t *cur_y, int32_t *line_h, size_t *line_first,
+                     int is_fixed, size_t link_node, int32_t *max_lw);
+void lpx_flow_inline_elem(struct lpx_ctx *c, size_t idx, int32_t x,
+                          int32_t y, int32_t avail_w, int32_t *cur_x,
+                          int32_t *cur_y, int32_t *line_h,
+                          size_t *line_first, int is_fixed,
+                          size_t link_node, int32_t *max_lw);
+
+/* layout_px_extra.c: grid stretch, auto table widths, shadow DOM + <slot>. */
+int32_t lpx_layout_grid_ex(struct lpx_ctx *c, size_t idx,
+                           const struct capy_style_computed *st,
+                           int32_t cx, int32_t cy, int32_t cw,
+                           int is_fixed, size_t link_node);
+int32_t lpx_layout_table_ex(struct lpx_ctx *c, size_t idx, int32_t cx,
+                            int32_t cy, int32_t cw, int is_fixed,
+                            size_t link_node);
+size_t lpx_find_shadow(const struct capy_dom_doc *dom, size_t host_node);
+int lpx_emit_slot_projection(struct lpx_ctx *c, size_t slot_idx, int32_t x,
+                             int32_t y, int32_t avail_w, int32_t *cur_x,
+                             int32_t *cur_y, int32_t *line_h,
+                             size_t *line_first, int is_fixed,
+                             size_t link_node, int32_t *max_lw);
 
 #endif /* CAPY_LAYOUT_PX_INTERNAL_H */

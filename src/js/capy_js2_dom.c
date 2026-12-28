@@ -280,97 +280,23 @@ void j2_edit_focus(struct j2_vm *vm, size_t node) {
 }
 
 int j2_edit_text(struct j2_vm *vm, const char *text, size_t len, int backspace) {
-  struct capy_dom_doc *doc;
-  size_t host, leaf;
-  if (!vm || !vm->doc || vm->edit_busy) return 0;
-  doc = vm->doc;
-  host = j2_edit_host(vm, vm->active_edit_node);
-  if (host == CAPY_DOM_NONE) return 0;
-  leaf = vm->edit_text_node;
-  if (leaf == CAPY_DOM_NONE || leaf >= doc->node_count ||
-      doc->nodes[leaf].type != CAPY_DOM_TEXT ||
-      !j2d_is_descendant(doc, host, leaf) ||
-      j2_edit_host(vm, leaf) != host) {
-    leaf = j2d_last_text_leaf(doc, host, host, 0u);
-    vm->edit_text_node = leaf;
-    vm->edit_offset = (leaf != CAPY_DOM_NONE) ? doc->nodes[leaf].text_len : 0u;
-  }
-  if (leaf == CAPY_DOM_NONE) {
-    size_t ti;
-    if (backspace || !text || len == 0u) return 0;
-    if (doc->node_count >= CAPY_DOM_MAX_NODES ||
-        len > CAPY_DOM_STRING_ARENA - doc->string_len)
-      return 0;
-    ti = doc->node_count++;
-    memset(&doc->nodes[ti], 0, sizeof(doc->nodes[ti]));
-    doc->nodes[ti].type = CAPY_DOM_TEXT;
-    doc->nodes[ti].text_off = doc->string_len;
-    doc->nodes[ti].text_len = len;
-    doc->nodes[ti].parent = CAPY_DOM_NONE;
-    doc->nodes[ti].first_child = CAPY_DOM_NONE;
-    doc->nodes[ti].last_child = CAPY_DOM_NONE;
-    doc->nodes[ti].next_sibling = CAPY_DOM_NONE;
-    memcpy(doc->strings + doc->string_len, text, len);
-    doc->string_len += len;
-    (void)capy_dom_attach_child(doc, host, ti);
-    vm->edit_text_node = ti;
-    vm->edit_offset = len;
-  } else {
-    struct capy_dom_node *tn = &doc->nodes[leaf];
-    char buf[2048];
-    const char *src;
-    size_t cur_len = tn->text_len, off = vm->edit_offset, out_len = 0u, new_off = 0u;
-    if (tn->text_off > doc->string_len ||
-        cur_len > doc->string_len - tn->text_off)
-      return 0;
-    src = doc->strings + tn->text_off;
-    if (off > cur_len) off = cur_len;
-    if (backspace) {
-      size_t prev;
-      if (off == 0u) return 0;
-      prev = j2d_utf8_prev(src, off);
-      if (cur_len - (off - prev) > sizeof(buf)) return 0;
-      if (prev > 0u) memcpy(buf, src, prev);
-      if (cur_len > off) memcpy(buf + prev, src + off, cur_len - off);
-      out_len = prev + (cur_len - off);
-      new_off = prev;
-    } else {
-      size_t avail, take;
-      if (!text || len == 0u || cur_len >= sizeof(buf)) return 0;
-      avail = sizeof(buf) - cur_len;
-      take = len < avail ? len : avail;
-      if (off > 0u) memcpy(buf, src, off);
-      memcpy(buf + off, text, take);
-      if (cur_len > off) memcpy(buf + off + take, src + off, cur_len - off);
-      out_len = cur_len + take;
-      new_off = off + take;
-    }
-    if (out_len == 0u) {
-      tn->text_len = 0u;
-    } else {
-      if (out_len > CAPY_DOM_STRING_ARENA - doc->string_len) return 0;
-      memcpy(doc->strings + doc->string_len, buf, out_len);
-      tn->text_off = doc->string_len;
-      tn->text_len = out_len;
-      doc->string_len += out_len;
-    }
-    vm->edit_offset = new_off;
-  }
-  vm->dom_dirty = 1;
-  vm->edit_busy = 1;
-  j2_notify_mutation(vm, host);
-  (void)j2_dispatch_simple(vm, "input", host);
-  vm->edit_busy = 0;
-  return 1;
+  return j2_edit_text_ex(vm, text, len, backspace, NULL, 1);
 }
 
 int j2_edit_key(struct j2_vm *vm, const char *key) {
   size_t klen = 0u;
   if (!vm || !vm->doc || !key) return 0;
-  if (strcmp(key, "Backspace") == 0) return j2_edit_text(vm, NULL, 0u, 1);
-  if (strcmp(key, "Enter") == 0) return j2_edit_text(vm, "\n", 1u, 0);
+  if (strcmp(key, "Backspace") == 0) return j2_edit_text_ex(vm, NULL, 0u, 1, "deleteContentBackward", 1);
+  if (strcmp(key, "Enter") == 0) return j2_edit_text_ex(vm, "\n", 1u, 0, "insertLineBreak", 1);
+  if (strcmp(key, "Undo") == 0 || strcmp(key, "Ctrl+z") == 0) return j2_edit_undo(vm);
+  if (strcmp(key, "Redo") == 0 || strcmp(key, "Ctrl+y") == 0 ||
+      strcmp(key, "Ctrl+Shift+Z") == 0) return j2_edit_redo(vm);
+  if (strcmp(key, "Shift+ArrowLeft") == 0) return j2_edit_shift_arrow(vm, 0);
+  if (strcmp(key, "Shift+ArrowRight") == 0) return j2_edit_shift_arrow(vm, 1);
   if (strcmp(key, "ArrowLeft") == 0 || strcmp(key, "ArrowRight") == 0) {
     size_t leaf = vm->edit_text_node;
+    vm->sel_has_range = 0;
+    vm->selection_text[0] = '\0';
     if (leaf != CAPY_DOM_NONE && leaf < vm->doc->node_count &&
         vm->doc->nodes[leaf].type == CAPY_DOM_TEXT &&
         j2d_is_descendant(vm->doc, vm->active_edit_node, leaf)) {
@@ -386,8 +312,21 @@ int j2_edit_key(struct j2_vm *vm, const char *key) {
     }
     return 0;
   }
-  if (j2d_is_single_utf8_key(key, &klen)) return j2_edit_text(vm, key, klen, 0);
+  if (j2d_is_single_utf8_key(key, &klen)) return j2_edit_text_ex(vm, key, klen, 0, "insertText", 1);
   return 0;
+}
+
+void j2_set_stylesheet(struct j2_vm *vm, const struct capy_style_sheet *sheet,
+                       struct capy_style_tree *tree) {
+  if (!vm) return;
+  vm->style_sheet = sheet;
+  vm->style_tree = tree;
+  vm->style_dirty = 1;
+}
+
+void j2_request_abort(struct j2_vm *vm) {
+  if (!vm) return;
+  vm->yielded_abort = 1;
 }
 
 /* ---- Globals registration ----------------------------------------------- */
@@ -406,7 +345,7 @@ void j2_dom_init_globals(struct j2_vm *vm) {
   vm->session_storage->is_storage = 1u;
   vm->session_storage->storage_is_session = 1u;
 
-  j2_obj_set_c(vm, vm->location_obj, "href", j2_v_str(j2_str_c(vm, vm->page_url)));
+  capy_j2d_populate_location(vm);
   j2_obj_set_c(vm, vm->navigator_obj, "userAgent",
                j2_v_str(j2_str_c(vm, "Mozilla/5.0 (X11; CapyOS) CapyBrowser/1.0")));
   j2_obj_set_c(vm, vm->navigator_obj, "language", j2_v_str(j2_str_c(vm, "pt-BR")));
@@ -434,6 +373,7 @@ void j2_dom_init_globals(struct j2_vm *vm) {
   j2_obj_set_c(vm, vm->window_obj, "clearInterval", j2_v_nat(J2N_CLEAR_INTERVAL, 0u, 0u));
   j2_obj_set_c(vm, vm->window_obj, "requestAnimationFrame", j2_v_nat(J2N_RAF, 0u, 0u));
   j2_obj_set_c(vm, vm->window_obj, "cancelAnimationFrame", j2_v_nat(J2N_CANCEL_RAF, 0u, 0u));
+  j2_obj_set_c(vm, vm->window_obj, "postMessage", j2_v_nat(J2N_POST_MESSAGE, 0u, CAPY_DOM_NONE));
 
   j2_env_def(vm, vm->global_env, "window", 6u, j2_v_obj(vm->window_obj), 0);
   j2_env_def(vm, vm->global_env, "globalThis", 10u, j2_v_obj(vm->window_obj), 0);
@@ -452,6 +392,7 @@ void j2_dom_init_globals(struct j2_vm *vm) {
   j2_env_def(vm, vm->global_env, "clearInterval", 13u, j2_v_nat(J2N_CLEAR_INTERVAL, 0u, 0u), 0);
   j2_env_def(vm, vm->global_env, "requestAnimationFrame", 21u, j2_v_nat(J2N_RAF, 0u, 0u), 0);
   j2_env_def(vm, vm->global_env, "cancelAnimationFrame", 20u, j2_v_nat(J2N_CANCEL_RAF, 0u, 0u), 0);
+  j2_env_def(vm, vm->global_env, "postMessage", 11u, j2_v_nat(J2N_POST_MESSAGE, 0u, CAPY_DOM_NONE), 0);
   j2_ce_init_globals(vm);
 }
 
@@ -473,6 +414,15 @@ struct j2_val j2_dom_get_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
     if (j2_mem_eq_ci(k, klen, "innerheight")) return j2_v_num((double)vm->vp_h);
     if (j2_mem_eq_ci(k, klen, "localstorage")) return j2_v_obj(vm->local_storage);
     if (j2_mem_eq_ci(k, klen, "sessionstorage")) return j2_v_obj(vm->session_storage);
+    if (j2_mem_eq_ci(k, klen, "postmessage"))
+      return j2_v_nat(J2N_POST_MESSAGE, 0u, CAPY_DOM_NONE);
+  }
+  if (o->is_iframe_win) {
+    if (j2_mem_eq_ci(k, klen, "postmessage"))
+      return j2_v_nat(J2N_POST_MESSAGE, 1u, o->dom_node);
+    if (j2_mem_eq_ci(k, klen, "parent") || j2_mem_eq_ci(k, klen, "top"))
+      return j2_v_obj(vm->window_obj);
+    return j2_v_undef();
   }
   if (o == vm->doc_obj && vm->doc) {
     if (j2_mem_eq_ci(k, klen, "title")) {
@@ -549,6 +499,9 @@ struct j2_val j2_dom_get_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
         return j2_v_str(j2_str_new(vm, vm->doc->strings + off, len));
       return j2_v_str(j2_str_c(vm, ""));
     }
+    if (j2_mem_eq_ci(k, klen, "contentwindow") && j2d_is_tag(vm, o->dom_node, "iframe")) {
+      return capy_j2d_make_iframe_win(vm, o->dom_node);
+    }
     if (j2_mem_eq_ci(k, klen, "contenteditable")) {
       if (capy_dom_find_attr(vm->doc, nd, "contenteditable", &off, &len))
         return j2_v_str(j2_str_new(vm, vm->doc->strings + off, len));
@@ -561,8 +514,53 @@ struct j2_val j2_dom_get_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
       struct j2_val pv;
       return j2_obj_get_raw(o, "_paused", 7u, &pv, NULL) ? pv : j2_v_bool(1);
     }
-    if (j2_mem_eq_ci(k, klen, "readystate"))
-      return j2_v_num((j2d_is_tag(vm, o->dom_node, "video") || j2d_is_tag(vm, o->dom_node, "audio")) ? 4.0 : 0.0);
+    if (nd->type == CAPY_DOM_ELEMENT &&
+        (j2_mem_eq_ci(nd->name, strlen(nd->name), "video") ||
+         j2_mem_eq_ci(nd->name, strlen(nd->name), "audio")) &&
+        (j2_mem_eq_ci(k, klen, "readystate") ||
+         j2_mem_eq_ci(k, klen, "currenttime") ||
+         j2_mem_eq_ci(k, klen, "duration") ||
+         j2_mem_eq_ci(k, klen, "videowidth") ||
+         j2_mem_eq_ci(k, klen, "videoheight") ||
+         j2_mem_eq_ci(k, klen, "error") ||
+         j2_mem_eq_ci(k, klen, "buffered"))) {
+      struct j2_media_state ms;
+      char sbuf[512];
+      size_t soff = 0u, slen = 0u;
+      memset(&ms, 0, sizeof(ms));
+      sbuf[0] = '\0';
+      if (capy_dom_find_attr(vm->doc, nd, "src", &soff, &slen) &&
+          soff <= vm->doc->string_len && slen <= vm->doc->string_len - soff) {
+        capy_j2d_copy(sbuf, sizeof(sbuf), vm->doc->strings + soff, slen);
+      }
+      if (vm->hooks.media_get_state) {
+        (void)vm->hooks.media_get_state(vm->hooks.user_ctx, (uint32_t)o->dom_node,
+                                        sbuf[0] ? sbuf : NULL, &ms);
+      } else {
+        ms.ready_state = 4;
+      }
+      if (j2_mem_eq_ci(k, klen, "readystate")) return j2_v_num((double)ms.ready_state);
+      if (j2_mem_eq_ci(k, klen, "currenttime")) return j2_v_num(ms.current_time);
+      if (j2_mem_eq_ci(k, klen, "duration")) return j2_v_num(ms.duration);
+      if (j2_mem_eq_ci(k, klen, "videowidth")) return j2_v_num((double)ms.video_width);
+      if (j2_mem_eq_ci(k, klen, "videoheight")) return j2_v_num((double)ms.video_height);
+      if (j2_mem_eq_ci(k, klen, "error")) {
+        struct j2_obj *eo;
+        if (ms.error_code == 0) return j2_v_null();
+        eo = j2_obj_new(vm, NULL);
+        j2_obj_set_c(vm, eo, "code", j2_v_num((double)ms.error_code));
+        return j2_v_obj(eo);
+      }
+      {
+        struct j2_obj *tr = j2_obj_new(vm, NULL);
+        tr->is_time_ranges = 1u;
+        j2_obj_set_c(vm, tr, "length", j2_v_num(ms.has_buffered ? 1.0 : 0.0));
+        j2_obj_set_c(vm, tr, "_s", j2_v_num(ms.buffered_start));
+        j2_obj_set_c(vm, tr, "_e", j2_v_num(ms.buffered_end));
+        return j2_v_obj(tr);
+      }
+    }
+    if (j2_mem_eq_ci(k, klen, "readystate")) return j2_v_num(0.0);
     if (j2_mem_eq_ci(k, klen, "duration")) return j2_v_num(0.0);
     if (j2_mem_eq_ci(k, klen, "currenttime")) return j2_v_num(0.0);
     if (j2_mem_eq_ci(k, klen, "volume")) return j2_v_num(1.0);
@@ -591,6 +589,26 @@ struct j2_val j2_dom_get_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
         c = vm->doc->nodes[c].next_sibling;
       }
       return j2_v_arr(a);
+    }
+    if (j2_mem_eq_ci(k, klen, "shadowroot")) {
+      size_t si;
+      for (si = 0u; si < vm->shadow_host_count; ++si) {
+        if (vm->shadow_host_nodes[si] == o->dom_node) {
+          return (vm->shadow_sr_open[si] && vm->shadow_sr_objs[si])
+                     ? j2_v_obj(vm->shadow_sr_objs[si])
+                     : j2_v_null();
+        }
+      }
+      return j2_v_undef();
+    }
+    if (j2_mem_eq_ci(k, klen, "width") || j2_mem_eq_ci(k, klen, "height")) {
+      int is_w = j2_mem_eq_ci(k, klen, "width");
+      double d = 0.0;
+      if (capy_dom_find_attr(vm->doc, nd, is_w ? "width" : "height", &off, &len) &&
+          j2_parse_num(vm->doc->strings + off, len, &d) && d >= 0.0)
+        return j2_v_num(d);
+      if (j2d_is_tag(vm, o->dom_node, "canvas"))
+        return j2_v_num(is_w ? 300.0 : 150.0);
     }
     if (j2_mem_eq_ci(k, klen, "clientwidth") || j2_mem_eq_ci(k, klen, "offsetwidth")) {
       int32_t rx = 0, ry = 0, rw = 100, rh = 32;
@@ -695,6 +713,7 @@ void j2_dom_set_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
     buf[pos] = '\0';
     (void)capy_dom_set_attr(vm->doc, o->dom_node, "style", 5u, buf, pos);
     vm->dom_dirty = 1;
+    vm->style_dirty = 1;
     return;
   }
   if (o->is_canvas_ctx) {
@@ -707,15 +726,16 @@ void j2_dom_set_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
     s = j2_to_str(vm, val);
     if (j2_mem_eq_ci(k, klen, "textcontent") || j2_mem_eq_ci(k, klen, "innertext")) {
       (void)capy_dom_set_text(vm->doc, o->dom_node, s->data, s->len);
-      vm->dom_dirty = 1; j2_notify_mutation(vm, o->dom_node);
+      vm->dom_dirty = 1; vm->style_dirty = 1; j2_notify_mutation(vm, o->dom_node);
     } else if (j2_mem_eq_ci(k, klen, "innerhtml")) {
       capy_j2d_set_inner_html(vm, o->dom_node, s->data, s->len, 1);
+      vm->style_dirty = 1;
     } else if (j2_mem_eq_ci(k, klen, "classname")) {
       (void)capy_dom_set_attr(vm->doc, o->dom_node, "class", 5u, s->data, s->len);
-      vm->dom_dirty = 1;
+      vm->dom_dirty = 1; vm->style_dirty = 1;
     } else if (j2_mem_eq_ci(k, klen, "src") || j2_mem_eq_ci(k, klen, "poster")) {
       (void)capy_dom_set_attr(vm->doc, o->dom_node, k, klen, s->data, s->len);
-      vm->dom_dirty = 1; vm->media_dirty = 1;
+      vm->dom_dirty = 1; vm->style_dirty = 1; vm->media_dirty = 1;
       capy_j2d_check_media_script(vm, o->dom_node);
     } else if (j2_mem_eq_ci(k, klen, "contenteditable")) {
       (void)capy_dom_set_attr(vm->doc, o->dom_node, "contenteditable", 15u, s->data, s->len);
@@ -725,10 +745,12 @@ void j2_dom_set_prop(struct j2_vm *vm, struct j2_obj *o, const char *k,
              j2_edit_host(vm, vm->active_edit_node) == CAPY_DOM_NONE))
           j2_edit_focus(vm, CAPY_DOM_NONE);
       }
-      vm->dom_dirty = 1;
+      vm->dom_dirty = 1; vm->style_dirty = 1;
     } else if (j2_mem_eq_ci(k, klen, "id") || j2_mem_eq_ci(k, klen, "value")) {
       (void)capy_dom_set_attr(vm->doc, o->dom_node, k, klen, s->data, s->len);
-      vm->dom_dirty = 1;
+      vm->dom_dirty = 1; vm->style_dirty = 1;
+    } else if (j2_mem_eq_ci(k, klen, "onload") && (val.kind == J2_FN || val.kind == J2_NATFN)) {
+      capy_j2d_add_listener(vm, "load", 4u, o->dom_node, val);
     } else j2_obj_set(vm, o, k, klen, val);
     return;
   }
@@ -753,4 +775,118 @@ void capy_j2d_add_listener_ex(struct j2_vm *vm, const char *type, size_t tlen,
 void capy_j2d_add_listener(struct j2_vm *vm, const char *type, size_t tlen,
                              size_t node, struct j2_val fn) {
   capy_j2d_add_listener_ex(vm, type, tlen, node, fn, 0);
+}
+
+size_t capy_j2d_origin(const char *url, char *out, size_t cap) {
+  size_t i = 0u, o = 0u, sep = 0u, found = 0u;
+  if (!out || cap == 0u) return 0u;
+  if (!url || !url[0]) { capy_j2d_copy(out, cap, "null", 4u); return 4u; }
+  while (url[i]) {
+    if (url[i] == ':' && url[i + 1u] == '/' && url[i + 2u] == '/') {
+      sep = i; found = 1u; break;
+    }
+    if (url[i] == '/' || url[i] == '?' || url[i] == '#') break;
+    i++;
+  }
+  if (!found || sep == 0u ||
+      j2_mem_eq_ci(url, sep, "file") || j2_mem_eq_ci(url, sep, "data") ||
+      j2_mem_eq_ci(url, sep, "javascript") || j2_mem_eq_ci(url, sep, "blob") ||
+      j2_mem_eq_ci(url, sep, "about")) {
+    capy_j2d_copy(out, cap, "null", 4u);
+    return 4u;
+  }
+  for (i = 0u; url[i] && o + 1u < cap; ++i) {
+    char c = url[i];
+    if (i >= sep + 3u && (c == '/' || c == '?' || c == '#')) break;
+    if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+    out[o++] = c;
+  }
+  out[o] = '\0';
+  return o;
+}
+
+struct j2_val capy_j2d_make_iframe_win(struct j2_vm *vm, size_t iframe_node) {
+  struct j2_obj *cw = j2_obj_new(vm, NULL);
+  if (!cw) return j2_v_null();
+  cw->is_iframe_win = 1u;
+  cw->dom_node = iframe_node;
+  return j2_v_obj(cw);
+}
+
+void capy_j2d_post_message(struct j2_vm *vm, size_t target_iframe_node,
+                           const struct j2_val *args, size_t argc) {
+  char page_orig[256], to_buf[256];
+  const char *target_orig = "*";
+  struct j2_str *js;
+  if (!vm || argc < 1u) return;
+  (void)capy_j2d_origin(vm->page_url, page_orig, sizeof(page_orig));
+  if (argc >= 2u) {
+    struct j2_str *ts = j2_to_str(vm, args[1]);
+    capy_j2d_copy(to_buf, sizeof(to_buf), ts->data, ts->len);
+    if (to_buf[0] == '/' && to_buf[1] == '\0') target_orig = page_orig;
+    else target_orig = to_buf;
+  }
+  js = j2_json_stringify(vm, args[0], 0);
+  if (!js) return;
+  if (target_iframe_node != CAPY_DOM_NONE) {
+    if (vm->hooks.iframe_post_message) {
+      (void)vm->hooks.iframe_post_message(vm->hooks.user_ctx,
+                                          target_iframe_node, target_orig,
+                                          js->data, js->len);
+    }
+    return;
+  }
+  /* Self window.postMessage(data, targetOrigin): enforce targetOrigin check. */
+  if (strcmp(target_orig, "*") != 0 &&
+      (strcmp(page_orig, "null") == 0 ||
+       !j2_mem_eq_ci(target_orig, j2_cstr_len(target_orig), page_orig))) {
+    return;
+  }
+  (void)j2_dispatch_message_event(vm, CAPY_DOM_NONE, page_orig, js->data, js->len);
+}
+
+int j2_dispatch_message_event(struct j2_vm *vm, size_t source_iframe_node_id,
+                              const char *origin, const char *data_json,
+                              size_t data_len) {
+  struct j2_obj *ev;
+  struct j2_val data_v, om_cb;
+  char c0;
+  int fired;
+  if (!vm || !vm->window_obj) return 0;
+  ev = j2_obj_new(vm, NULL);
+  if (!ev) return 0;
+  if (data_json && data_len > 0u) {
+    c0 = data_json[0];
+    if (c0 == '{' || c0 == '[' || c0 == '"' || c0 == '-' ||
+        (c0 >= '0' && c0 <= '9') || c0 == 't' || c0 == 'f' || c0 == 'n') {
+      data_v = j2_json_parse(vm, data_json, data_len);
+    } else {
+      data_v = j2_v_str(j2_str_new(vm, data_json, data_len));
+    }
+  } else {
+    data_v = j2_v_str(j2_str_c(vm, ""));
+  }
+  j2_obj_set_c(vm, ev, "data", data_v);
+  j2_obj_set_c(vm, ev, "origin", j2_v_str(j2_str_c(vm, origin ? origin : "null")));
+  j2_obj_set_c(vm, ev, "source",
+               (source_iframe_node_id != CAPY_DOM_NONE)
+                   ? capy_j2d_make_iframe_win(vm, source_iframe_node_id)
+                   : j2_v_obj(vm->window_obj));
+  fired = j2_dispatch_event_obj(vm, "message", CAPY_DOM_NONE, ev);
+  if (!ev->ev_stopped &&
+      j2_obj_get_raw(vm->window_obj, "onmessage", 9u, &om_cb, NULL) &&
+      (om_cb.kind == J2_FN || om_cb.kind == J2_NATFN)) {
+    struct j2_val evv = j2_v_obj(ev);
+    (void)j2_call(vm, om_cb, j2_v_obj(vm->window_obj), &evv, 1u);
+    j2_drain_microtasks(vm);
+    fired = 1;
+  }
+  return fired;
+}
+
+int j2_dispatch_iframe_load(struct j2_vm *vm, size_t iframe_node_id) {
+  if (!vm || !vm->doc || iframe_node_id == CAPY_DOM_NONE ||
+      iframe_node_id >= vm->doc->node_count)
+    return 0;
+  return j2_dispatch_simple(vm, "load", iframe_node_id);
 }

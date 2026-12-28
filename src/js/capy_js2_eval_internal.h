@@ -29,12 +29,17 @@ struct j2_tok {
   int can_regex;
 };
 
+struct j2_tokbuf;
+
 struct j2_lx {
   const char *s;
   size_t len;
   size_t pos;
   int allow_re;
   struct j2_tok cur;
+  const struct j2_tokbuf *tb;
+  size_t tpos;
+  size_t tend;
 };
 
 /* capy_js2_lexer.c */
@@ -45,6 +50,7 @@ int j2_tk_kw(const struct j2_tok *t, const char *kw);
 struct j2_str *j2_unescape_str(struct j2_vm *vm, const char *s, size_t len);
 void j2_lx_skip_balanced(struct j2_lx *lx, enum j2_tk open, enum j2_tk close);
 void j2_lx_skip_stmt(struct j2_lx *lx);
+void j2_lx_skip_expr(struct j2_lx *lx, int min_prec);
 
 /* capy_js2_eval.c */
 int j2_charge(struct j2_vm *vm);

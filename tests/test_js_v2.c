@@ -396,5 +396,27 @@ int main(void) {
     j2_destroy(&g_vm);
     CAPY_TEST_CHECK(&tc, g_vm.gc_head == NULL && g_vm.gc_bytes == 0u);
   }
+  /* Wave 16: built-in prototypes & Function.prototype.call/bind inside <script>. */
+  {
+    const char *p_html =
+        "<!doctype html><html><body><div id=\"out\"></div><script>"
+        "var s = [].slice.call(['x','y','z'], 1).join(',');"
+        "var h = Object.prototype.hasOwnProperty.call({k:1}, 'k');"
+        "var n = (1.1).toString.call(16, 16);"
+        "var ok = (s === 'y,z' && h === true && n === '10' && typeof Function.prototype.bind === 'function');"
+        "document.getElementById('out').textContent = ok ? 'PROTO_OK' : ('BAD:' + s + ':' + h + ':' + n);"
+        "</script></body></html>";
+    CAPY_TEST_CHECK(&tc, capy_html_parse_mode(p_html, strlen(p_html), &g_dom, 1) == CAPY_DOM_OK);
+    CAPY_TEST_CHECK(&tc, j2_init(&g_vm, &g_dom, "https://proto.local/", &hk) == 0);
+    (void)j2_run_page_scripts(&g_vm);
+    {
+      size_t out_id = capy_dom_find_by_id(&g_dom, "out", 3u);
+      n = capy_dom_get_text(&g_dom, out_id, buf, sizeof(buf));
+      buf[n] = '\0';
+      CAPY_TEST_CHECK(&tc, strcmp(buf, "PROTO_OK") == 0);
+    }
+    j2_destroy(&g_vm);
+    CAPY_TEST_CHECK(&tc, g_vm.gc_head == NULL && g_vm.gc_bytes == 0u);
+  }
   return capy_test_report(&tc, "js_v2");
 }
